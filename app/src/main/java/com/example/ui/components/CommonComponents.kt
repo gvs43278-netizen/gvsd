@@ -321,7 +321,8 @@ fun ConfirmTransactionDialog(
 fun AccountMiniCard(
     account: Account,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    masked: Boolean = false
 ) {
     val accent = accountAccentColor(account.category)
     Card(
@@ -329,8 +330,9 @@ fun AccountMiniCard(
             .fillMaxWidth()
             .testTag("account_card_${account.id}")
             .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Row(
@@ -341,7 +343,7 @@ fun AccountMiniCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(accent.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
@@ -350,7 +352,7 @@ fun AccountMiniCard(
                     imageVector = accountIcon(account.category),
                     contentDescription = account.name,
                     tint = accent,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(21.dp)
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
@@ -376,7 +378,7 @@ fun AccountMiniCard(
                 }
             }
             Text(
-                text = MoneyUtils.formatBdt(account.balancePaisa),
+                text = MoneyUtils.maskOrFormatBdt(account.balancePaisa, masked = masked),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = if (account.balancePaisa >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error

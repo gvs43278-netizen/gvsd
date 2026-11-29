@@ -129,7 +129,7 @@ object ReportExporter {
                 GeneratedReportData(
                     title = "কমিশন রিপোর্ট - Business Manager Pro",
                     subtitle = "তারিখ: ${MoneyUtils.formatDateTimeBn(nowMillis)}",
-                    headers = listOf("তারিখ", "ধরন ও বিবরণ", "কমিশন আয়", "পার্টনার কমিশন ব্যয়"),
+                    headers = listOf("তারিখ", "ধরন ও বিবরণ", "কমিশন আয়", "পার্টনার কমিশন"),
                     rows = commTxs.map { tx ->
                         ReportRow(
                             col1 = MoneyUtils.formatDateBn(tx.businessDateMillis),
@@ -138,7 +138,7 @@ object ReportExporter {
                             col4 = MoneyUtils.formatBdt(tx.commissionExpensePaisa)
                         )
                     },
-                    footerSummary = "মোট কমিশন আয়: ${MoneyUtils.formatBdt(totalIn)} | পার্টনার কমিশন ব্যয়: ${MoneyUtils.formatBdt(totalOut)}"
+                    footerSummary = "মোট কমিশন আয়: ${MoneyUtils.formatBdt(totalIn)} | পার্টনার কমিশন: ${MoneyUtils.formatBdt(totalOut)}"
                 )
             }
 
@@ -146,7 +146,7 @@ object ReportExporter {
                 GeneratedReportData(
                     title = "পার্টনার রিপোর্ট - Business Manager Pro",
                     subtitle = "তারিখ: ${MoneyUtils.formatDateTimeBn(nowMillis)}",
-                    headers = listOf("পার্টনার", "পাঠানো হয়েছে", "গ্রহণ করা হয়েছে", "নিট পাওনা ও কমিশন ব্যয়"),
+                    headers = listOf("পার্টনার", "পাঠানো হয়েছে", "গ্রহণ করা হয়েছে", "নিট পাওনা ও কমিশন"),
                     rows = partners.map { p ->
                         ReportRow(
                             col1 = p.name,
@@ -155,7 +155,7 @@ object ReportExporter {
                             col4 = "নিট: ${MoneyUtils.formatBdt(p.netBalancePaisa)} | কমিশন: ${MoneyUtils.formatBdt(p.totalCommissionExpensePaisa)}"
                         )
                     },
-                    footerSummary = "মোট পার্টনার কমিশন ব্যয়: ${MoneyUtils.formatBdt(partners.sumOf { it.totalCommissionExpensePaisa })}"
+                    footerSummary = "মোট পার্টনার কমিশন: ${MoneyUtils.formatBdt(partners.sumOf { it.totalCommissionExpensePaisa })}"
                 )
             }
 
@@ -208,7 +208,7 @@ object ReportExporter {
                     rows = listOf(
                         ReportRow("মোট মূলধন (Capital)", "মূলধন", "লাভ-ক্ষতিতে গণনা নয়", MoneyUtils.formatBdt(summary.totalCapitalPaisa)),
                         ReportRow("কমিশন আয়", "আয়", "গ্রাহক, রিচার্জ ও বিল কমিশন", MoneyUtils.formatBdt(summary.totalCommissionIncomePaisa)),
-                        ReportRow("পার্টনার কমিশন ব্যয়", "ব্যয়", "পার্টনার লেনদেন কমিশন", MoneyUtils.formatBdt(summary.totalPartnerCommissionExpensePaisa)),
+                        ReportRow("পার্টনার কমিশন", "কমিশন", "পার্টনার লেনদেন কমিশন", MoneyUtils.formatBdt(summary.totalPartnerCommissionExpensePaisa)),
                         ReportRow("দোকান খরচ", "ব্যয়", "ভাড়া, বিদ্যুৎ, WiFi ও অন্যান্য", MoneyUtils.formatBdt(summary.totalShopExpensePaisa)),
                         ReportRow("নিট লাভ / ক্ষতি", "ফলাফল", "আয় - পার্টনার কমিশন - দোকান খরচ", MoneyUtils.formatBdt(summary.netProfitLossPaisa)),
                         ReportRow("ঋণের সুদ আয়", "আলাদা হিসাব", "ধার দেওয়া ঋণের সুদ", MoneyUtils.formatBdt(summary.interestIncomePaisa)),

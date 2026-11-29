@@ -10,6 +10,7 @@ import com.example.domain.LedgerTransaction
 import com.example.domain.LoanRecord
 import com.example.domain.MoneyUtils
 import com.example.domain.TxType
+import com.example.ui.screens.buildBanglaLoanReminderMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -96,7 +97,7 @@ class BusinessAccountingTest {
     }
 
     @Test
-    fun `partner commission rules for Samad, Jahir, and Ariful`() {
+    fun `partner automatic 5 taka commission charge is removed for Samad and Jahir`() {
         val samad = BusinessConstants.DEFAULT_PARTNERS.first { it.id == BusinessConstants.PARTNER_SAMAD }
         val jahir = BusinessConstants.DEFAULT_PARTNERS.first { it.id == BusinessConstants.PARTNER_JAHIR }
         val ariful = BusinessConstants.DEFAULT_PARTNERS.first { it.id == BusinessConstants.PARTNER_ARIFUL }
@@ -104,30 +105,31 @@ class BusinessAccountingTest {
         val bKashAcc = BusinessConstants.DEFAULT_ACCOUNTS.first { it.id == BusinessConstants.ACC_BKASH_1 }
         val cashAcc = BusinessConstants.DEFAULT_ACCOUNTS.first { it.id == BusinessConstants.ACC_CASH }
 
-        // 10,000 BDT (1,000,000 paisa) via bKash -> ৳50 (5,000 paisa)
+        // Sending via bKash or Cash to standard partners adds ৳0 automatic charge
         assertEquals(
-            5_000L,
+            0L,
             AccountingEngine.calculatePartnerCommissionExpense(samad, bKashAcc, 1_000_000L, isSendingToPartner = true)
         )
         assertEquals(
-            5_000L,
+            0L,
             AccountingEngine.calculatePartnerCommissionExpense(jahir, bKashAcc, 1_000_000L, isSendingToPartner = true)
         )
-        // Cash send or receiving from partner -> ৳0 commission
+        // Even if legacy Firestore document still stored 500L/bKashOnlyCommission, automatic charge stays ৳0
+        val legacySamad = samad.copy(commissionPerThousandPaisa = 500L, bKashOnlyCommission = true, canCustomizeCommission = false)
+        assertEquals(
+            0L,
+            AccountingEngine.calculatePartnerCommissionExpense(legacySamad, bKashAcc, 1_000_000L, isSendingToPartner = true)
+        )
         assertEquals(
             0L,
             AccountingEngine.calculatePartnerCommissionExpense(samad, cashAcc, 1_000_000L, isSendingToPartner = true)
         )
-        assertEquals(
-            0L,
-            AccountingEngine.calculatePartnerCommissionExpense(samad, bKashAcc, 1_000_000L, isSendingToPartner = false)
-        )
-        // Ariful default ৳0, customizable
+        // Ariful default ৳0, customizable when owner configures rate
         assertEquals(
             0L,
             AccountingEngine.calculatePartnerCommissionExpense(ariful, bKashAcc, 1_000_000L, isSendingToPartner = true)
         )
-        val arifulCustom = ariful.copy(commissionPerThousandPaisa = 300L) // ৳3 per 1000
+        val arifulCustom = ariful.copy(commissionPerThousandPaisa = 300L)
         assertEquals(
             3_000L,
             AccountingEngine.calculatePartnerCommissionExpense(arifulCustom, cashAcc, 1_000_000L, isSendingToPartner = true)
@@ -243,5 +245,27 @@ class BusinessAccountingTest {
         assertEquals("ext_CUSTOMER_TX_ABC123", AccountingEngine.buildDuplicateKey(TxType.CUSTOMER_TX, " abc123 ", "id1"))
         assertEquals(150_50L, MoneyUtils.parseBdtToPaisa("১৫০.৫০"))
         assertEquals("৳১,৫০০", MoneyUtils.formatBdt(150_000L))
+        assertEquals("৳••••", MoneyUtils.maskOrFormatBdt(150_000L, masked = true))
+        assertEquals("৳১,৫০০", MoneyUtils.maskOrFormatBdt(150_000L, masked = false))
+    }
+
+    @Test
+    fun `loan reminder message and due date calculation work properly`() {
+        val now = 1_700_000_000_000L
+        val dueInTwoDays = now + 2L * 86_400_000L
+        assertEquals(2L, MoneyUtils.daysBetweenStartOfDays(now, dueInTwoDays))
+        val loan = LoanRecord(
+            id = "loan_r1",
+            direction = "RECEIVABLE",
+            personName = "করিম",
+            accountId = BusinessConstants.ACC_CASH,
+            principalPaisa = 250_000L,
+            startDateMillis = now,
+            dueDateMillis = dueInTwoDays,
+            status = "ACTIVE"
+        )
+        val reminder = buildBanglaLoanReminderMessage(loan)
+        assertTrue(reminder.contains("করিম"))
+        assertTrue(reminder.contains("৳২,৫০০"))
     }
 }

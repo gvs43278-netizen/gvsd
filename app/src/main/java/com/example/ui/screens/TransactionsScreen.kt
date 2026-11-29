@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Approval
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,6 +80,7 @@ fun TransactionsScreen(
     isOwner: Boolean,
     isBusy: Boolean,
     initialMode: TxFormMode = TxFormMode.CUSTOMER,
+    modeRequestKey: Int = 0,
     onSubmitTx: (TxDraft, () -> Unit) -> Unit,
     onApprovePending: (PendingTransaction) -> Unit,
     onRejectPending: (String, String) -> Unit
@@ -90,7 +92,7 @@ fun TransactionsScreen(
             listOf(TxFormMode.CUSTOMER, TxFormMode.TRANSFER, TxFormMode.RECHARGE, TxFormMode.PENDING_QUEUE)
         }
     }
-    var selectedMode by remember(initialMode) {
+    var selectedMode by remember(initialMode, modeRequestKey) {
         mutableStateOf(if (initialMode in availableModes) initialMode else TxFormMode.CUSTOMER)
     }
     var localError by remember { mutableStateOf<String?>(null) }
@@ -653,6 +655,25 @@ private fun InternalTransferForm(
                 showBalance = isOwner,
                 testTag = "transfer_from_account"
             )
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val tmp = fromAccId
+                        fromAccId = toAccId
+                        toAccId = tmp
+                    },
+                    modifier = Modifier.testTag("transfer_swap_accounts")
+                ) {
+                    Icon(Icons.Filled.SwapVert, contentDescription = "অ্যাকাউন্ট অদলবদল")
+                    Spacer(Modifier.width(6.dp))
+                    Text("অদলবদল (Swap)")
+                }
+            }
         }
         item {
             AccountPickerField(

@@ -72,6 +72,15 @@ object MoneyUtils {
         return if (useBengaliDigits) toBengaliDigits(full) else full
     }
 
+    fun maskOrFormatBdt(
+        paisa: Long,
+        masked: Boolean,
+        useBengaliDigits: Boolean = true,
+        showSign: Boolean = false
+    ): String {
+        return if (masked) "৳••••" else formatBdt(paisa, useBengaliDigits = useBengaliDigits, showSign = showSign)
+    }
+
     private fun formatSouthAsianGrouping(value: Long): String {
         val s = value.toString()
         if (s.length <= 3) return s
@@ -130,15 +139,31 @@ object MoneyUtils {
         cal.set(Calendar.DAY_OF_YEAR, 1)
         return cal.timeInMillis
     }
+
+    fun endOfDayMillis(millis: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = millis
+        cal.set(Calendar.HOUR_OF_DAY, 23)
+        cal.set(Calendar.MINUTE, 59)
+        cal.set(Calendar.SECOND, 59)
+        cal.set(Calendar.MILLISECOND, 999)
+        return cal.timeInMillis
+    }
+
+    fun daysBetweenStartOfDays(fromMillis: Long, toMillis: Long): Long {
+        val fromStart = startOfTodayMillis(fromMillis)
+        val toStart = startOfTodayMillis(toMillis)
+        return (toStart - fromStart) / 86_400_000L
+    }
 }
 
 object AccountingEngine {
 
     /**
      * Computes Partner commission expense in paisa.
-     * - Samad Bhai & Jahir Mama: ৳5 per ৳1,000 (500 paisa / 100,000 paisa) ONLY when sending from bKash.
-     *   Cash / UCB Bank / receiving = ৳0.
-     * - Ariful Islam: uses customizable commissionPerThousandPaisa (default 0L) when sending, or manual override.
+     * Automatic ৳5/1000 partner charge has been removed: sending or receiving money with
+     * standard partners adds ৳0 commission unless the partner is explicitly customizable
+     * and the owner sets a custom rate/override.
      */
     fun calculatePartnerCommissionExpense(
         partner: Partner,
@@ -148,11 +173,9 @@ object AccountingEngine {
         manualOverridePaisa: Long? = null
     ): Long {
         if (!isSendingToPartner || amountPaisa <= 0L) return 0L
-        if (partner.canCustomizeCommission && manualOverridePaisa != null) {
+        if (!partner.canCustomizeCommission) return 0L
+        if (manualOverridePaisa != null) {
             return manualOverridePaisa.coerceAtLeast(0L)
-        }
-        if (partner.bKashOnlyCommission && account.category != "BKASH") {
-            return 0L
         }
         if (partner.commissionPerThousandPaisa <= 0L) return 0L
         return (amountPaisa * partner.commissionPerThousandPaisa) / 100_000L

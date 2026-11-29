@@ -68,7 +68,7 @@ fun PartnersScreen(
         item {
             Text("পার্টনার ম্যানেজমেন্ট", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                "পার্টনার কমিশন ব্যবসার আয় নয় — এটি কমিশন ব্যয়/দায় হিসেবে গণনা হয়।",
+                "পার্টনার কমিশন ব্যবসার আয় নয় — এটি কমিশন/দায় হিসেবে গণনা হয়।",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -92,11 +92,11 @@ fun PartnersScreen(
                         Column {
                             Text(partner.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             val ruleLabel = when {
-                                partner.bKashOnlyCommission ->
-                                    "bKash-এ পাঠালে প্রতি হাজারে ${MoneyUtils.formatBdt(partner.commissionPerThousandPaisa)} ব্যয় | Cash/UCB = ৳০"
+                                !partner.canCustomizeCommission ->
+                                    "বিনা চার্জে লেনদেন (টাকা পাঠালে কোনো ৫ টাকা চার্জ নেই)"
                                 partner.commissionPerThousandPaisa > 0L ->
                                     "প্রতি হাজারে ${MoneyUtils.formatBdt(partner.commissionPerThousandPaisa)} (কাস্টমাইজযোগ্য)"
-                                else -> "ডিফল্ট কমিশন ৳০ (কাস্টমাইজযোগ্য)"
+                                else -> "চার্জ / কমিশন: ৳০ (কাস্টমাইজযোগ্য)"
                             }
                             Text(ruleLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -113,7 +113,7 @@ fun PartnersScreen(
                     ) {
                         Text("পাঠানো: ${MoneyUtils.formatBdt(partner.totalSentPaisa)}", style = MaterialTheme.typography.bodySmall)
                         Text("গ্রহণ: ${MoneyUtils.formatBdt(partner.totalReceivedPaisa)}", style = MaterialTheme.typography.bodySmall)
-                        Text("কমিশন ব্যয়: ${MoneyUtils.formatBdt(partner.totalCommissionExpensePaisa)}", style = MaterialTheme.typography.bodySmall, color = LossRed)
+                        Text("কমিশন: ${MoneyUtils.formatBdt(partner.totalCommissionExpensePaisa)}", style = MaterialTheme.typography.bodySmall, color = LossRed)
                     }
 
                     Row(
@@ -257,13 +257,17 @@ private fun PartnerTransactionDialog(
                     BdtAmountField(
                         value = manualCommText,
                         onValueChange = { manualCommText = it },
-                        label = "কমিশন ব্যয় (ঐচ্ছিক)"
+                        label = "কমিশন (ঐচ্ছিক)"
                     )
                 }
                 Text(
-                    text = "হিসাবকৃত কমিশন ব্যয়: ${MoneyUtils.formatBdt(computedCommission)}",
+                    text = if (computedCommission > 0L) {
+                        "হিসাবকৃত কমিশন: ${MoneyUtils.formatBdt(computedCommission)}"
+                    } else {
+                        "চার্জ / কমিশন: ৳০ (স্বয়ংক্রিয় ৫ টাকা চার্জ নেই)"
+                    },
                     style = MaterialTheme.typography.titleSmall,
-                    color = if (computedCommission > 0L) LossRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (computedCommission > 0L) LossRed else ProfitGreen,
                     fontWeight = FontWeight.SemiBold
                 )
                 DatePickerField(label = "তারিখ", dateMillis = dateMillis, onDateSelected = { dateMillis = it })

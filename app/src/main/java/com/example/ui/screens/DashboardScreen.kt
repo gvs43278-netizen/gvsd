@@ -1,7 +1,13 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,47 +17,80 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMade
+import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Approval
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.RemoveCircle
-import androidx.compose.material.icons.filled.TrendingDown
-import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.Savings
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.OwnerProfileStorage
 import com.example.domain.Account
 import com.example.domain.DashboardSummary
 import com.example.domain.MoneyUtils
 import com.example.domain.PendingTransaction
 import com.example.ui.components.AccountMiniCard
 import com.example.ui.components.StatusChip
+import com.example.ui.theme.BankBlue
+import com.example.ui.theme.BkashPink
 import com.example.ui.theme.LossRed
+import com.example.ui.theme.NagadOrange
 import com.example.ui.theme.PendingAmber
 import com.example.ui.theme.ProfitGreen
+import com.example.ui.theme.RechargeTeal
+import com.example.ui.theme.RocketPurple
+import com.example.ui.theme.UpayAmber
+import kotlinx.coroutines.launch
 
 @Composable
 fun DashboardScreen(
@@ -59,20 +98,172 @@ fun DashboardScreen(
     accounts: List<Account>,
     pendingTransactions: List<PendingTransaction>,
     isOwner: Boolean,
+    ownerEmail: String = "",
+    isPrivacyMasked: Boolean = false,
+    onTogglePrivacyMask: () -> Unit = {},
     onOpenBalanceAdd: () -> Unit,
     onOpenBalanceWithdraw: () -> Unit,
     onOpenCustomerTx: () -> Unit,
+    onOpenQuickTransfer: () -> Unit = {},
     onOpenPendingQueue: () -> Unit,
     onOpenAccountDetail: (Account) -> Unit,
-    onOpenLoans: () -> Unit = {}
+    onOpenLoans: () -> Unit = {},
+    onNotify: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val pendingCount = pendingTransactions.count { it.status == "PENDING" }
+
+    var ownerBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var photoVersion by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(photoVersion) {
+        ownerBitmap = OwnerProfileStorage.loadOwnerPhoto(context)
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = OwnerProfileStorage.saveOwnerPhotoFromUri(context, uri)
+                if (res.isSuccess) {
+                    photoVersion++
+                    onNotify("প্রোফাইল ছবি সফলভাবে সংরক্ষিত হয়েছে।")
+                } else {
+                    onNotify(res.exceptionOrNull()?.localizedMessage ?: "ছবি সংরক্ষণ করা যায়নি।")
+                }
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 0. Owner / Brand Header Card with Circular Profile Photo, Pro Badge & Privacy Toggle
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .testTag("owner_photo_picker")
+                            .clickable(enabled = isOwner) {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                    ) {
+                        val bmp = ownerBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "Owner প্রোফাইল ছবি",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                                    .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Person,
+                                    contentDescription = "Owner ছবি নির্বাচন করুন",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+
+                        if (isOwner) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .offset(x = 2.dp, y = 2.dp)
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CameraAlt,
+                                    contentDescription = "ছবি পরিবর্তন",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.width(12.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Business Manager",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    text = "Pro",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (ownerEmail.isNotBlank()) "Owner • $ownerEmail" else "দোকান ও অ্যাকাউন্ট ড্যাশবোর্ড",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onTogglePrivacyMask,
+                        modifier = Modifier.testTag("dashboard_privacy_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (isPrivacyMasked) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (isPrivacyMasked) "টাকার পরিমাণ দেখান" else "টাকার পরিমাণ লুকান",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+
         // 1. Today's Summary Hero Strip
         item {
             Box(
@@ -102,7 +293,7 @@ fun DashboardScreen(
                                 color = Color.White.copy(alpha = 0.85f)
                             )
                             Text(
-                                text = MoneyUtils.formatBdt(summary.totalAccountBalancePaisa),
+                                text = MoneyUtils.maskOrFormatBdt(summary.totalAccountBalancePaisa, masked = isPrivacyMasked),
                                 style = MaterialTheme.typography.displaySmall,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
@@ -144,12 +335,12 @@ fun DashboardScreen(
                     ) {
                         TodayMetricPill(
                             label = "আজকের লেনদেন",
-                            value = MoneyUtils.formatBdt(summary.todayVolumePaisa),
+                            value = MoneyUtils.maskOrFormatBdt(summary.todayVolumePaisa, masked = isPrivacyMasked),
                             modifier = Modifier.weight(1f)
                         )
                         TodayMetricPill(
                             label = "আজকের কমিশন",
-                            value = MoneyUtils.formatBdt(summary.todayCommissionPaisa),
+                            value = MoneyUtils.maskOrFormatBdt(summary.todayCommissionPaisa, masked = isPrivacyMasked),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -159,12 +350,12 @@ fun DashboardScreen(
                     ) {
                         TodayMetricPill(
                             label = "আজকের খরচ",
-                            value = MoneyUtils.formatBdt(summary.todayExpensePaisa),
+                            value = MoneyUtils.maskOrFormatBdt(summary.todayExpensePaisa, masked = isPrivacyMasked),
                             modifier = Modifier.weight(1f)
                         )
                         TodayMetricPill(
                             label = "আজকের লাভ/ক্ষতি",
-                            value = MoneyUtils.formatBdt(summary.todayNetProfitLossPaisa, showSign = true),
+                            value = MoneyUtils.maskOrFormatBdt(summary.todayNetProfitLossPaisa, masked = isPrivacyMasked, showSign = true),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -172,7 +363,7 @@ fun DashboardScreen(
             }
         }
 
-        // 2. Owner Quick Action Buttons (Balance Add & Balance Withdraw)
+        // 2. Owner Quick Action Buttons (Balance Add, Balance Withdraw, Customer Tx & Quick Transfer)
         if (isOwner) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -206,16 +397,32 @@ fun DashboardScreen(
                         }
                     }
 
-                    FilledTonalButton(
-                        onClick = onOpenCustomerTx,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("dashboard_new_tx_btn")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Filled.CompareArrows, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("নতুন গ্রাহক লেনদেন / ট্রান্সফার / রিচার্জ")
+                        FilledTonalButton(
+                            onClick = onOpenCustomerTx,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("dashboard_new_tx_btn")
+                        ) {
+                            Icon(Icons.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("নতুন লেনদেন")
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenQuickTransfer,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("dashboard_quick_transfer_btn")
+                        ) {
+                            Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("দ্রুত ট্রান্সফার")
+                        }
                     }
                 }
             }
@@ -231,143 +438,126 @@ fun DashboardScreen(
         }
 
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SummaryMetricCard(
                         title = "Cash Balance",
-                        amount = MoneyUtils.formatBdt(summary.cashBalancePaisa),
+                        amount = MoneyUtils.maskOrFormatBdt(summary.cashBalancePaisa, masked = isPrivacyMasked),
+                        icon = Icons.Filled.Payments,
+                        iconTint = ProfitGreen,
                         modifier = Modifier.weight(1f)
                     )
                     SummaryMetricCard(
                         title = "Total bKash Balance",
-                        amount = MoneyUtils.formatBdt(summary.totalBkashBalancePaisa),
+                        amount = MoneyUtils.maskOrFormatBdt(summary.totalBkashBalancePaisa, masked = isPrivacyMasked),
+                        icon = Icons.Filled.AccountBalanceWallet,
+                        iconTint = BkashPink,
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SummaryMetricCard(
                         title = "Nagad Balance",
-                        amount = MoneyUtils.formatBdt(summary.nagadBalancePaisa),
+                        amount = MoneyUtils.maskOrFormatBdt(summary.nagadBalancePaisa, masked = isPrivacyMasked),
+                        icon = Icons.Filled.AccountBalanceWallet,
+                        iconTint = NagadOrange,
                         modifier = Modifier.weight(1f)
                     )
                     SummaryMetricCard(
                         title = "Rocket Balance",
-                        amount = MoneyUtils.formatBdt(summary.rocketBalancePaisa),
+                        amount = MoneyUtils.maskOrFormatBdt(summary.rocketBalancePaisa, masked = isPrivacyMasked),
+                        icon = Icons.Filled.AccountBalanceWallet,
+                        iconTint = RocketPurple,
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SummaryMetricCard(
                         title = "Upay Balance",
-                        amount = MoneyUtils.formatBdt(summary.upayBalancePaisa),
+                        amount = MoneyUtils.maskOrFormatBdt(summary.upayBalancePaisa, masked = isPrivacyMasked),
+                        icon = Icons.Filled.AccountBalanceWallet,
+                        iconTint = UpayAmber,
                         modifier = Modifier.weight(1f)
                     )
                     SummaryMetricCard(
                         title = "UCB Bank Balance",
-                        amount = MoneyUtils.formatBdt(summary.ucbBankBalancePaisa),
+                        amount = MoneyUtils.maskOrFormatBdt(summary.ucbBankBalancePaisa, masked = isPrivacyMasked),
+                        icon = Icons.Filled.AccountBalance,
+                        iconTint = BankBlue,
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SummaryMetricCard(
                         title = "Easy Recharge Balance",
-                        amount = MoneyUtils.formatBdt(summary.easyRechargeBalancePaisa),
+                        amount = MoneyUtils.maskOrFormatBdt(summary.easyRechargeBalancePaisa, masked = isPrivacyMasked),
+                        icon = Icons.Filled.PhoneAndroid,
+                        iconTint = RechargeTeal,
                         modifier = Modifier.weight(1f)
                     )
                     SummaryMetricCard(
                         title = "Total Capital (মূলধন)",
-                        amount = MoneyUtils.formatBdt(summary.totalCapitalPaisa),
+                        amount = MoneyUtils.maskOrFormatBdt(summary.totalCapitalPaisa, masked = isPrivacyMasked),
+                        icon = Icons.Filled.Savings,
+                        iconTint = MaterialTheme.colorScheme.primary,
                         accentColor = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SummaryMetricCard(
-                        title = "Commission Income",
-                        amount = MoneyUtils.formatBdt(summary.totalCommissionIncomePaisa),
-                        accentColor = ProfitGreen,
-                        modifier = Modifier.weight(1f)
-                    )
-                    SummaryMetricCard(
-                        title = "Total Expense",
-                        amount = MoneyUtils.formatBdt(summary.totalExpensePaisa),
-                        accentColor = LossRed,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
 
-                // Net Profit / Loss Prominent Card
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (summary.netProfitLossPaisa >= 0) {
-                            ProfitGreen.copy(alpha = 0.1f)
-                        } else {
-                            LossRed.copy(alpha = 0.1f)
-                        }
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        if (summary.netProfitLossPaisa >= 0) ProfitGreen.copy(alpha = 0.4f) else LossRed.copy(alpha = 0.4f)
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "Net Profit / Loss (নিট লাভ/ক্ষতি)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "কমিশন আয় - পার্টনার কমিশন - দোকান খরচ",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (summary.netProfitLossPaisa >= 0) Icons.Filled.TrendingUp else Icons.Filled.TrendingDown,
-                                contentDescription = null,
-                                tint = if (summary.netProfitLossPaisa >= 0) ProfitGreen else LossRed
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = MoneyUtils.formatBdt(summary.netProfitLossPaisa, showSign = true),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (summary.netProfitLossPaisa >= 0) ProfitGreen else LossRed,
-                                modifier = Modifier.testTag("dashboard_net_profit")
-                            )
-                        }
-                    }
-                }
+                SummaryMetricCard(
+                    title = "Total Expense (দোকান খরচ)",
+                    amount = MoneyUtils.maskOrFormatBdt(summary.totalExpensePaisa, masked = isPrivacyMasked),
+                    icon = Icons.Filled.ReceiptLong,
+                    iconTint = LossRed,
+                    accentColor = LossRed,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_total_expense")
+                )
 
                 // Loan Receivable & Payable Summary Boxes
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Card(
                         onClick = onOpenLoans,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("dashboard_loan_receivable"),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = ProfitGreen.copy(alpha = 0.1f)),
                         border = BorderStroke(1.dp, ProfitGreen.copy(alpha = 0.4f))
                     ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(ProfitGreen.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.CallReceived,
+                                        contentDescription = null,
+                                        tint = ProfitGreen,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "মোট লোন পাওনা",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ProfitGreen,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                             Text(
-                                text = "মোট লোন পাওনা",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ProfitGreen,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = MoneyUtils.formatBdt(summary.totalLoanReceivablePaisa),
+                                text = MoneyUtils.maskOrFormatBdt(summary.totalLoanReceivablePaisa, masked = isPrivacyMasked),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = ProfitGreen
@@ -379,19 +569,41 @@ fun DashboardScreen(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("dashboard_loan_payable"),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = LossRed.copy(alpha = 0.1f)),
                         border = BorderStroke(1.dp, LossRed.copy(alpha = 0.4f))
                     ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(LossRed.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.CallMade,
+                                        contentDescription = null,
+                                        tint = LossRed,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "মোট লোন দেনা",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = LossRed,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                             Text(
-                                text = "মোট লোন দেনা",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = LossRed,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = MoneyUtils.formatBdt(summary.totalLoanPayablePaisa),
+                                text = MoneyUtils.maskOrFormatBdt(summary.totalLoanPayablePaisa, masked = isPrivacyMasked),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = LossRed
@@ -400,11 +612,12 @@ fun DashboardScreen(
                     }
                 }
 
-                // Separate Interest Income / Expense card per Section 15
+                // Separate Interest Income / Expense card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                 ) {
                     Row(
                         modifier = Modifier
@@ -414,11 +627,21 @@ fun DashboardScreen(
                     ) {
                         Column {
                             Text("ঋণের সুদ আয় (আলাদা হিসাব)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(MoneyUtils.formatBdt(summary.interestIncomePaisa), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = ProfitGreen)
+                            Text(
+                                MoneyUtils.maskOrFormatBdt(summary.interestIncomePaisa, masked = isPrivacyMasked),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ProfitGreen
+                            )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text("ঋণের সুদ ব্যয় (আলাদা হিসাব)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(MoneyUtils.formatBdt(summary.interestExpensePaisa), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = LossRed)
+                            Text(
+                                MoneyUtils.maskOrFormatBdt(summary.interestExpensePaisa, masked = isPrivacyMasked),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = LossRed
+                            )
                         }
                     }
                 }
@@ -447,6 +670,7 @@ fun DashboardScreen(
         items(accounts, key = { it.id }) { account ->
             AccountMiniCard(
                 account = account,
+                masked = isPrivacyMasked,
                 onClick = { onOpenAccountDetail(account) }
             )
         }
@@ -486,21 +710,46 @@ private fun TodayMetricPill(
 private fun SummaryMetricCard(
     title: String,
     amount: String,
+    icon: ImageVector,
+    iconTint: Color,
     modifier: Modifier = Modifier,
     accentColor: Color = MaterialTheme.colorScheme.onSurface
 ) {
     Card(
         modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(4.dp))
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(iconTint.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Text(
                 text = amount,
                 style = MaterialTheme.typography.titleMedium,

@@ -18,7 +18,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -38,7 +40,8 @@ fun AccountsScreen(
     onSelectAccount: (String?) -> Unit,
     onOpenBalanceAdd: () -> Unit,
     onOpenBalanceWithdraw: () -> Unit,
-    onOpenTransfer: () -> Unit
+    onOpenTransfer: () -> Unit,
+    onOpenAccountHistory: (String) -> Unit = {}
 ) {
     val totalBalance = accounts.sumOf { it.balancePaisa }
     val selectedAccount = accounts.firstOrNull { it.id == selectedAccountId }
@@ -100,11 +103,21 @@ fun AccountsScreen(
         if (selectedAccount != null && isOwner) {
             item {
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "${selectedAccount.displayName} - সাম্প্রতিক হিসাব",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${selectedAccount.displayName} - সাম্প্রতিক হিসাব",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { onOpenAccountHistory(selectedAccount.id) }) {
+                        Text("সব ইতিহাস")
+                    }
+                }
             }
             if (accountTxs.isEmpty()) {
                 item {

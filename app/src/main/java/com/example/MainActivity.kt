@@ -55,6 +55,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,6 +78,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.BusinessRepository
+import com.example.data.OwnerProfileStorage
 import com.example.data.attemptAutoSignIn
 import com.example.data.authStateFlow
 import com.example.data.signOut
@@ -266,7 +268,11 @@ fun AuthenticatedAppShell(
             val currentDest = AppDestination.entries.firstOrNull { it.route == currentRoute } ?: destinations.first()
 
             var txInitialMode by remember { mutableStateOf(TxFormMode.CUSTOMER) }
+            var txModeRequestKey by remember { mutableIntStateOf(0) }
             var selectedAccountId by remember { mutableStateOf<String?>(null) }
+            var historyAccountFilter by remember { mutableStateOf<String?>(null) }
+            var historyFilterKey by remember { mutableIntStateOf(0) }
+            var isPrivacyMasked by remember { mutableStateOf(OwnerProfileStorage.isPrivacyMasked(context)) }
             var showMoreSheet by remember { mutableStateOf(false) }
 
             fun navigateTo(dest: AppDestination) {
@@ -274,6 +280,12 @@ fun AuthenticatedAppShell(
                     launchSingleTop = true
                     restoreState = true
                 }
+            }
+
+            fun openTxMode(mode: TxFormMode) {
+                txInitialMode = mode
+                txModeRequestKey++
+                navigateTo(AppDestination.TRANSACTIONS)
             }
 
             if (showMoreSheet) {
@@ -385,33 +397,33 @@ fun AuthenticatedAppShell(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 composable(AppDestination.DASHBOARD.route) {
+                                    val ownerEmail = (role as? UserRoleState.VerifiedOwner)?.email ?: ""
                                     DashboardScreen(
                                         summary = summary,
                                         accounts = accounts,
                                         pendingTransactions = pendingTxs,
                                         isOwner = isOwner,
-                                        onOpenBalanceAdd = {
-                                            txInitialMode = TxFormMode.BALANCE_ADD
-                                            navigateTo(AppDestination.TRANSACTIONS)
+                                        ownerEmail = ownerEmail,
+                                        isPrivacyMasked = isPrivacyMasked,
+                                        onTogglePrivacyMask = {
+                                            val next = !isPrivacyMasked
+                                            isPrivacyMasked = next
+                                            OwnerProfileStorage.setPrivacyMasked(context, next)
                                         },
-                                        onOpenBalanceWithdraw = {
-                                            txInitialMode = TxFormMode.BALANCE_WITHDRAW
-                                            navigateTo(AppDestination.TRANSACTIONS)
-                                        },
-                                        onOpenCustomerTx = {
-                                            txInitialMode = TxFormMode.CUSTOMER
-                                            navigateTo(AppDestination.TRANSACTIONS)
-                                        },
-                                        onOpenPendingQueue = {
-                                            txInitialMode = TxFormMode.PENDING_QUEUE
-                                            navigateTo(AppDestination.TRANSACTIONS)
-                                        },
+                                        onOpenBalanceAdd = { openTxMode(TxFormMode.BALANCE_ADD) },
+                                        onOpenBalanceWithdraw = { openTxMode(TxFormMode.BALANCE_WITHDRAW) },
+                                        onOpenCustomerTx = { openTxMode(TxFormMode.CUSTOMER) },
+                                        onOpenQuickTransfer = { openTxMode(TxFormMode.TRANSFER) },
+                                        onOpenPendingQueue = { openTxMode(TxFormMode.PENDING_QUEUE) },
                                         onOpenAccountDetail = { acc ->
                                             selectedAccountId = acc.id
                                             navigateTo(AppDestination.ACCOUNTS)
                                         },
                                         onOpenLoans = {
                                             navigateTo(AppDestination.LOANS)
+                                        },
+                                        onNotify = { msg ->
+                                            uiScope.launch { snackbarHostState.showSnackbar(msg) }
                                         }
                                     )
                                 }
@@ -423,6 +435,7 @@ fun AuthenticatedAppShell(
                                         isOwner = isOwner,
                                         isBusy = isBusy,
                                         initialMode = txInitialMode,
+                                        modeRequestKey = txModeRequestKey,
                                         onSubmitTx = { draft, onDone -> viewModel.submitTransaction(draft, onDone) },
                                         onApprovePending = { viewModel.approvePending(it) },
                                         onRejectPending = { id, reason -> viewModel.rejectPending(id, reason) }
@@ -436,17 +449,13 @@ fun AuthenticatedAppShell(
                                         isOwner = isOwner,
                                         selectedAccountId = selectedAccountId,
                                         onSelectAccount = { selectedAccountId = it },
-                                        onOpenBalanceAdd = {
-                                            txInitialMode = TxFormMode.BALANCE_ADD
-                                            navigateTo(AppDestination.TRANSACTIONS)
-                                        },
-                                        onOpenBalanceWithdraw = {
-                                            txInitialMode = TxFormMode.BALANCE_WITHDRAW
-                                            navigateTo(AppDestination.TRANSACTIONS)
-                                        },
-                                        onOpenTransfer = {
-                                            txInitialMode = TxFormMode.TRANSFER
-                                            navigateTo(AppDestination.TRANSACTIONS)
+                                        onOpenBalanceAdd = { openTxMode(TxFormMode.BALANCE_ADD) },
+                                        onOpenBalanceWithdraw = { openTxMode(TxFormMode.BALANCE_WITHDRAW) },
+                                        onOpenTransfer = { openTxMode(TxFormMode.TRANSFER) },
+                                        onOpenAccountHistory = { accId ->
+                                            historyAccountFilter = accId
+                                            historyFilterKey++
+                                            navigateTo(AppDestination.HISTORY)
                                         }
                                     )
                                 }
@@ -473,6 +482,9 @@ fun AuthenticatedAppShell(
                                         },
                                         onRecordRepayment = { l, pp, ip, a, dt, no, done ->
                                             viewModel.recordLoanRepayment(l, pp, ip, a, dt, no, done)
+                                        },
+                                        onNotify = { msg ->
+                                            uiScope.launch { snackbarHostState.showSnackbar(msg) }
                                         }
                                     )
                                 }
@@ -501,6 +513,8 @@ fun AuthenticatedAppShell(
                                         auditLogs = auditLogs,
                                         accounts = accounts,
                                         isBusy = isBusy,
+                                        initialAccountFilter = historyAccountFilter,
+                                        filterRequestKey = historyFilterKey,
                                         onReverseTx = { tx, reason, done -> viewModel.reverseTransaction(tx, reason, done) }
                                     )
                                 }

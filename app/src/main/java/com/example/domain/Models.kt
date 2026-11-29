@@ -44,15 +44,15 @@ object BusinessConstants {
         Partner(
             id = PARTNER_SAMAD,
             name = "Samad Bhai",
-            commissionPerThousandPaisa = 500L, // ৳5 per 1000
-            bKashOnlyCommission = true,
+            commissionPerThousandPaisa = 0L,
+            bKashOnlyCommission = false,
             canCustomizeCommission = false
         ),
         Partner(
             id = PARTNER_JAHIR,
             name = "Jahir Mama",
-            commissionPerThousandPaisa = 500L, // ৳5 per 1000
-            bKashOnlyCommission = true,
+            commissionPerThousandPaisa = 0L,
+            bKashOnlyCommission = false,
             canCustomizeCommission = false
         ),
         Partner(
