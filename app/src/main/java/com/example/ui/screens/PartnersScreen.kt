@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,33 +12,49 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppLockGuard
+import com.example.data.OwnerProfileStorage
 import com.example.domain.Account
 import com.example.domain.AccountingEngine
 import com.example.domain.BusinessConstants
+import com.example.domain.LedgerTransaction
 import com.example.domain.MoneyUtils
 import com.example.domain.Partner
 import com.example.domain.TxDraft
@@ -42,9 +62,11 @@ import com.example.domain.TxType
 import com.example.ui.components.AccountPickerField
 import com.example.ui.components.BdtAmountField
 import com.example.ui.components.DatePickerField
+import com.example.ui.components.PersonInitialAvatar
 import com.example.ui.components.StatusChip
 import com.example.ui.theme.LossRed
 import com.example.ui.theme.ProfitGreen
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 @Composable
@@ -54,11 +76,42 @@ fun PartnersScreen(
     isOwner: Boolean,
     isBusy: Boolean,
     onSubmitTx: (TxDraft, () -> Unit) -> Unit,
-    onUpdatePartnerCommission: (String, Long) -> Unit
+    onOpenPartnerLedger: (Partner) -> Unit = {},
+    onNotify: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var activePartner by remember { mutableStateOf<Partner?>(null) }
     var isSending by remember { mutableStateOf(true) }
-    var commissionEditPartner by remember { mutableStateOf<Partner?>(null) }
+    var photoTargetPartnerId by remember { mutableStateOf<String?>(null) }
+    val partnerPhotoVersion by OwnerProfileStorage.partnerPhotoVersion.collectAsStateWithLifecycle()
+    var partnerPhotos by remember { mutableStateOf<Map<String, ImageBitmap?>>(emptyMap()) }
+
+    LaunchedEffect(partners, partnerPhotoVersion) {
+        val loaded = mutableMapOf<String, ImageBitmap?>()
+        partners.forEach { partner ->
+            loaded[partner.id] = OwnerProfileStorage.loadPartnerPhoto(context, partner.id)
+        }
+        partnerPhotos = loaded
+    }
+
+    val partnerPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val targetId = photoTargetPartnerId
+        photoTargetPartnerId = null
+        if (uri != null && targetId != null) {
+            scope.launch {
+                val res = OwnerProfileStorage.savePartnerPhotoFromUri(context, targetId, uri)
+                if (res.isSuccess) {
+                    onNotify("পার্টনারের প্রোফাইল ছবি সংরক্ষিত হয়েছে।")
+                } else {
+                    onNotify(res.exceptionOrNull()?.localizedMessage ?: "ছবি সংরক্ষণ করা যায়নি।")
+                }
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -68,7 +121,7 @@ fun PartnersScreen(
         item {
             Text("পার্টনার ম্যানেজমেন্ট", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                "পার্টনার কমিশন ব্যবসার আয় নয় — এটি কমিশন/দায় হিসেবে গণনা হয়।",
+                "নামের ওপর ট্যাপ করে পূর্ণাঙ্গ হিসাব বিবরণী দেখুন এবং ছবিতে ট্যাপ করে প্রোফাইল ছবি যোগ বা পরিবর্তন করুন।",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -82,24 +135,55 @@ fun PartnersScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text(partner.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            val ruleLabel = when {
-                                !partner.canCustomizeCommission ->
-                                    "বিনা চার্জে লেনদেন (টাকা পাঠালে কোনো ৫ টাকা চার্জ নেই)"
-                                partner.commissionPerThousandPaisa > 0L ->
-                                    "প্রতি হাজারে ${MoneyUtils.formatBdt(partner.commissionPerThousandPaisa)} (কাস্টমাইজযোগ্য)"
-                                else -> "চার্জ / কমিশন: ৳০ (কাস্টমাইজযোগ্য)"
-                            }
-                            Text(ruleLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        PersonInitialAvatar(
+                            name = partner.name,
+                            photoBitmap = partnerPhotos[partner.id],
+                            size = 48.dp,
+                            showCameraBadge = true,
+                            onClick = {
+                                photoTargetPartnerId = partner.id
+                                AppLockGuard.suppressNextLock()
+                                partnerPhotoLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier.testTag("partner_avatar_${partner.id}")
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("partner_name_${partner.id}")
+                                .clickable { onOpenPartnerLedger(partner) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = partner.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "হিসাব বিবরণী",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
+                        Spacer(Modifier.width(8.dp))
                         StatusChip(
                             label = if (partner.netBalancePaisa >= 0) "পাওনা ${MoneyUtils.formatBdt(partner.netBalancePaisa)}"
                             else "দেনা ${MoneyUtils.formatBdt(-partner.netBalancePaisa)}",
@@ -111,9 +195,16 @@ fun PartnersScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("পাঠানো: ${MoneyUtils.formatBdt(partner.totalSentPaisa)}", style = MaterialTheme.typography.bodySmall)
-                        Text("গ্রহণ: ${MoneyUtils.formatBdt(partner.totalReceivedPaisa)}", style = MaterialTheme.typography.bodySmall)
-                        Text("কমিশন: ${MoneyUtils.formatBdt(partner.totalCommissionExpensePaisa)}", style = MaterialTheme.typography.bodySmall, color = LossRed)
+                        Text(
+                            "পাঠানো: ${MoneyUtils.formatBdt(partner.totalSentPaisa)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            "গ্রহণ: ${MoneyUtils.formatBdt(partner.totalReceivedPaisa)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
 
                     Row(
@@ -137,13 +228,13 @@ fun PartnersScreen(
                         ) { Text("টাকা গ্রহণ") }
                     }
 
-                    if (isOwner && partner.canCustomizeCommission) {
-                        OutlinedButton(
-                            onClick = { commissionEditPartner = partner },
-                            modifier = Modifier.fillMaxWidth().testTag("partner_edit_comm_${partner.id}")
-                        ) {
-                            Text("কমিশন রেট পরিবর্তন করুন")
-                        }
+                    OutlinedButton(
+                        onClick = { onOpenPartnerLedger(partner) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("partner_ledger_btn_${partner.id}")
+                    ) {
+                        Text("লেনদেনের হিসাব (Ledger)")
                     }
                 }
             }
@@ -162,53 +253,50 @@ fun PartnersScreen(
             }
         )
     }
-
-    commissionEditPartner?.let { partner ->
-        var rateText by remember(partner) {
-            mutableStateOf((partner.commissionPerThousandPaisa / 100.0).let { if (it == 0.0) "0" else it.toString() })
-        }
-        AlertDialog(
-            onDismissRequest = { commissionEditPartner = null },
-            title = { Text("${partner.name} - কমিশন নির্ধারণ") },
-            text = {
-                BdtAmountField(
-                    value = rateText,
-                    onValueChange = { rateText = it },
-                    label = "প্রতি ৳১,০০০-এ কমিশন (টাকা)"
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val paisa = MoneyUtils.parseBdtToPaisa(rateText) ?: 0L
-                        onUpdatePartnerCommission(partner.id, paisa)
-                        commissionEditPartner = null
-                    }
-                ) { Text("সংরক্ষণ") }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { commissionEditPartner = null }) { Text("বাতিল") }
-            }
-        )
-    }
 }
 
 @Composable
-private fun PartnerTransactionDialog(
+fun PartnerTransactionDialog(
     partner: Partner,
     accounts: List<Account>,
     isSending: Boolean,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onSubmit: (TxDraft) -> Unit
+    onSubmit: (TxDraft) -> Unit,
+    editingTx: LedgerTransaction? = null,
+    onSubmitEdit: ((TxDraft, String) -> Unit)? = null
 ) {
-    var selectedAccountId by remember { mutableStateOf(BusinessConstants.ACC_BKASH_1) }
-    var amountText by remember { mutableStateOf("") }
-    var manualCommText by remember { mutableStateOf("") }
-    var externalTxId by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var dateMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var sendMode by remember { mutableStateOf(isSending) }
+    val isEditing = editingTx != null
+    val initialSendMode = if (editingTx != null) editingTx.type == TxType.PARTNER_SEND else isSending
+    val initialAccount = when {
+        editingTx != null && editingTx.type == TxType.PARTNER_SEND -> editingTx.payAccountId
+        editingTx != null && editingTx.type == TxType.PARTNER_RECEIVE -> editingTx.receiveAccountId
+        else -> BusinessConstants.ACC_BKASH_1
+    }
+    val initialAmountPaisa = when {
+        editingTx != null && editingTx.type == TxType.PARTNER_SEND -> editingTx.payAmountPaisa
+        editingTx != null && editingTx.type == TxType.PARTNER_RECEIVE -> editingTx.receiveAmountPaisa
+        else -> 0L
+    }
+
+    var selectedAccountId by remember(editingTx?.id) {
+        mutableStateOf(initialAccount.ifBlank { accounts.firstOrNull()?.id ?: BusinessConstants.ACC_BKASH_1 })
+    }
+    var amountText by remember(editingTx?.id) {
+        mutableStateOf(if (initialAmountPaisa > 0L) partnerPaisaToInputString(initialAmountPaisa) else "")
+    }
+    var manualCommText by remember(editingTx?.id) {
+        mutableStateOf(
+            if (editingTx != null && editingTx.commissionExpensePaisa > 0L) {
+                partnerPaisaToInputString(editingTx.commissionExpensePaisa)
+            } else ""
+        )
+    }
+    var externalTxId by remember(editingTx?.id) { mutableStateOf(editingTx?.externalTxId ?: "") }
+    var note by remember(editingTx?.id) { mutableStateOf(editingTx?.note ?: "") }
+    var editReason by remember(editingTx?.id) { mutableStateOf("") }
+    var dateMillis by remember(editingTx?.id) { mutableLongStateOf(editingTx?.businessDateMillis ?: System.currentTimeMillis()) }
+    var sendMode by remember(editingTx?.id) { mutableStateOf(initialSendMode) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val selectedAccount = accounts.firstOrNull { it.id == selectedAccountId }
@@ -226,23 +314,31 @@ private fun PartnerTransactionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${partner.name} লেনদেন", fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                if (isEditing) "${partner.name} লেনদেন সংশোধন" else "${partner.name} লেনদেন",
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = sendMode,
                         onClick = { sendMode = true },
-                        label = { Text("টাকা পাঠানো") }
+                        label = { Text("টাকা দিলাম") }
                     )
                     FilterChip(
                         selected = !sendMode,
                         onClick = { sendMode = false },
-                        label = { Text("টাকা গ্রহণ") }
+                        label = { Text("গ্রহণ করলাম") }
                     )
                 }
                 AccountPickerField(
-                    label = if (sendMode) "প্রদানের অ্যাকাউন্ট" else "গ্রহণের অ্যাকাউন্ট",
+                    label = if (sendMode) "প্রদানের মাধ্যম / অ্যাকাউন্ট" else "গ্রহণের মাধ্যম / অ্যাকাউন্ট",
                     accounts = accounts,
                     selectedAccountId = selectedAccountId,
                     onAccountSelected = { selectedAccountId = it.id }
@@ -257,12 +353,12 @@ private fun PartnerTransactionDialog(
                     BdtAmountField(
                         value = manualCommText,
                         onValueChange = { manualCommText = it },
-                        label = "কমিশন (ঐচ্ছিক)"
+                        label = "পার্টনারকে দেওয়া কমিশন (ঐচ্ছিক)"
                     )
                 }
                 Text(
                     text = if (computedCommission > 0L) {
-                        "হিসাবকৃত কমিশন: ${MoneyUtils.formatBdt(computedCommission)}"
+                        "পার্টনারকে দেওয়া কমিশন: ${MoneyUtils.formatBdt(computedCommission)}"
                     } else {
                         "চার্জ / কমিশন: ৳০ (স্বয়ংক্রিয় ৫ টাকা চার্জ নেই)"
                     },
@@ -281,9 +377,17 @@ private fun PartnerTransactionDialog(
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
-                    label = { Text("নোট") },
+                    label = { Text("মন্তব্য / নোট") },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (isEditing) {
+                    OutlinedTextField(
+                        value = editReason,
+                        onValueChange = { editReason = it },
+                        label = { Text("সংশোধনের কারণ (ঐচ্ছিক)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 if (errorMsg != null) {
                     Text(errorMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -312,13 +416,24 @@ private fun PartnerTransactionDialog(
                         businessDateMillis = dateMillis,
                         partnerId = partner.id
                     )
-                    onSubmit(draft)
+                    if (isEditing && onSubmitEdit != null) {
+                        onSubmitEdit(draft, editReason.trim().ifBlank { "সংশোধিত" })
+                    } else {
+                        onSubmit(draft)
+                    }
                 },
                 modifier = Modifier.testTag("partner_tx_confirm")
-            ) { Text("নিশ্চিত করুন") }
+            ) { Text(if (isEditing) "সংশোধন সংরক্ষণ" else "নিশ্চিত করুন") }
         },
         dismissButton = {
             OutlinedButton(onClick = onDismiss) { Text("বাতিল") }
         }
     )
+}
+
+private fun partnerPaisaToInputString(paisa: Long): String {
+    if (paisa <= 0L) return ""
+    val whole = paisa / 100L
+    val rem = paisa % 100L
+    return if (rem == 0L) whole.toString() else "$whole.${rem.toString().padStart(2, '0')}"
 }

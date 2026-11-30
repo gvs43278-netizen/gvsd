@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
@@ -35,22 +37,30 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.AppLockGuard
+import com.example.data.OwnerProfileStorage
 import com.example.domain.BusinessConstants
 import com.example.domain.EmployeeAccess
+import com.example.ui.components.PersonInitialAvatar
 import com.example.ui.components.StatusChip
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LossRed
 import com.example.ui.theme.ProfitGreen
+import kotlinx.coroutines.launch
 
 @Composable
 fun AdminSettingsScreen(
@@ -68,8 +78,45 @@ fun AdminSettingsScreen(
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showAddEmpDialog by remember { mutableStateOf(false) }
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
+
+    var appLockEnabled by remember { mutableStateOf(OwnerProfileStorage.isAppLockEnabled(context)) }
+    var hasAppPin by remember { mutableStateOf(OwnerProfileStorage.hasAppPin(context)) }
+    var biometricEnabled by remember { mutableStateOf(OwnerProfileStorage.isBiometricLockEnabled(context)) }
+    val biometricSupported = remember { canUseBiometric(context) }
+    var showSetPinDialog by remember { mutableStateOf(false) }
+
+    var photoTargetEmail by remember { mutableStateOf<String?>(null) }
+    var empPhotoVersion by remember { mutableIntStateOf(0) }
+    var employeePhotos by remember { mutableStateOf<Map<String, ImageBitmap?>>(emptyMap()) }
+
+    LaunchedEffect(employees, empPhotoVersion) {
+        val loaded = mutableMapOf<String, ImageBitmap?>()
+        employees.forEach { emp ->
+            loaded[emp.email] = OwnerProfileStorage.loadEmployeePhoto(context, emp.email)
+        }
+        employeePhotos = loaded
+    }
+
+    val empPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val target = photoTargetEmail
+        photoTargetEmail = null
+        if (uri != null && target != null) {
+            scope.launch {
+                val res = OwnerProfileStorage.saveEmployeePhotoFromUri(context, target, uri)
+                if (res.isSuccess) {
+                    empPhotoVersion++
+                    onNotify("কর্মচারীর প্রোফাইল ছবি সংরক্ষিত হয়েছে।")
+                } else {
+                    onNotify(res.exceptionOrNull()?.localizedMessage ?: "ছবি সংরক্ষণ করা যায়নি।")
+                }
+            }
+        }
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -160,7 +207,10 @@ fun AdminSettingsScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { exportBackupLauncher.launch("business_manager_pro_backup.json") },
+                            onClick = {
+                                AppLockGuard.suppressNextLock()
+                                exportBackupLauncher.launch("business_manager_pro_backup.json")
+                            },
                             enabled = !isBusy,
                             modifier = Modifier.weight(1f).testTag("export_backup_button")
                         ) {
@@ -169,7 +219,10 @@ fun AdminSettingsScreen(
                             Text("JSON ব্যাকআপ")
                         }
                         OutlinedButton(
-                            onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                            onClick = {
+                                AppLockGuard.suppressNextLock()
+                                importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                            },
                             enabled = !isBusy,
                             modifier = Modifier.weight(1f).testTag("import_backup_button")
                         ) {
@@ -177,6 +230,73 @@ fun AdminSettingsScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("রিস্টোর")
                         }
+                    }
+                }
+            }
+        }
+
+        // 2.5 App Lock (PIN & Biometric) Security Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().testTag("admin_app_lock_card"),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text("অ্যাপ লক (PIN / বায়োমেট্রিক)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (appLockEnabled) "সক্রিয় — অ্যাপ ব্যাকগ্রাউন্ডে গেলে লক হবে" else "নিষ্ক্রিয় (ঐচ্ছিক)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (appLockEnabled) ProfitGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = appLockEnabled,
+                            onCheckedChange = { enable ->
+                                if (enable && !hasAppPin) {
+                                    showSetPinDialog = true
+                                } else {
+                                    OwnerProfileStorage.setAppLockEnabled(context, enable)
+                                    appLockEnabled = OwnerProfileStorage.isAppLockEnabled(context)
+                                    onNotify(if (appLockEnabled) "অ্যাপ লক চালু হয়েছে।" else "অ্যাপ লক বন্ধ করা হয়েছে।")
+                                }
+                            },
+                            modifier = Modifier.testTag("admin_app_lock_switch")
+                        )
+                    }
+
+                    if (biometricSupported && hasAppPin) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("বায়োমেট্রিক / ফিঙ্গারপ্রিন্ট আনলক", style = MaterialTheme.typography.bodyMedium)
+                            Switch(
+                                checked = biometricEnabled,
+                                onCheckedChange = { bio ->
+                                    OwnerProfileStorage.setBiometricLockEnabled(context, bio)
+                                    biometricEnabled = bio
+                                }
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { showSetPinDialog = true },
+                        modifier = Modifier.fillMaxWidth().testTag("admin_set_pin_btn")
+                    ) {
+                        Text(if (hasAppPin) "PIN পরিবর্তন / পরিচালনা করুন" else "৪–৬ সংখ্যার PIN সেট করুন")
                     }
                 }
             }
@@ -222,6 +342,21 @@ fun AdminSettingsScreen(
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        PersonInitialAvatar(
+                            name = emp.name,
+                            photoBitmap = employeePhotos[emp.email],
+                            size = 44.dp,
+                            showCameraBadge = true,
+                            onClick = {
+                                photoTargetEmail = emp.email
+                                AppLockGuard.suppressNextLock()
+                                empPhotoLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier.testTag("employee_photo_${emp.email}")
+                        )
+                        Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(emp.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(emp.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -319,6 +454,29 @@ fun AdminSettingsScreen(
             },
             dismissButton = {
                 OutlinedButton(onClick = { pendingRestoreJson = null }) { Text("বাতিল") }
+            }
+        )
+    }
+
+    if (showSetPinDialog) {
+        SetAppPinDialog(
+            initialBiometricEnabled = biometricEnabled,
+            hasExistingPin = hasAppPin,
+            onDismiss = { showSetPinDialog = false },
+            onSavePin = { pin, bio ->
+                OwnerProfileStorage.setAppPinAndEnable(context, pin, bio)
+                appLockEnabled = OwnerProfileStorage.isAppLockEnabled(context)
+                hasAppPin = OwnerProfileStorage.hasAppPin(context)
+                biometricEnabled = OwnerProfileStorage.isBiometricLockEnabled(context)
+                showSetPinDialog = false
+                onNotify("অ্যাপ লক PIN সফলভাবে সংরক্ষিত হয়েছে।")
+            },
+            onDisableLock = {
+                OwnerProfileStorage.clearAppLock(context)
+                appLockEnabled = false
+                hasAppPin = false
+                showSetPinDialog = false
+                onNotify("অ্যাপ লক মুছে ফেলা ও বন্ধ করা হয়েছে।")
             }
         )
     }

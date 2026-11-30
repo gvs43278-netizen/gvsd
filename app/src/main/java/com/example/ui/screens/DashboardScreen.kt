@@ -8,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,12 +29,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Approval
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -74,9 +77,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.AppLockGuard
 import com.example.data.OwnerProfileStorage
 import com.example.domain.Account
 import com.example.domain.DashboardSummary
+import com.example.domain.LoanRecord
 import com.example.domain.MoneyUtils
 import com.example.domain.PendingTransaction
 import com.example.ui.components.AccountMiniCard
@@ -85,6 +90,16 @@ import com.example.ui.theme.BankBlue
 import com.example.ui.theme.BkashPink
 import com.example.ui.theme.LossRed
 import com.example.ui.theme.NagadOrange
+import com.example.ui.theme.PastelAmberBgDark
+import com.example.ui.theme.PastelAmberBgLight
+import com.example.ui.theme.PastelAmberBorderLight
+import com.example.ui.theme.PastelAmberTextDark
+import com.example.ui.theme.PastelAmberTextLight
+import com.example.ui.theme.PastelCoralBgDark
+import com.example.ui.theme.PastelCoralBgLight
+import com.example.ui.theme.PastelCoralBorderLight
+import com.example.ui.theme.PastelCoralTextDark
+import com.example.ui.theme.PastelCoralTextLight
 import com.example.ui.theme.PendingAmber
 import com.example.ui.theme.ProfitGreen
 import com.example.ui.theme.RechargeTeal
@@ -97,6 +112,7 @@ fun DashboardScreen(
     summary: DashboardSummary,
     accounts: List<Account>,
     pendingTransactions: List<PendingTransaction>,
+    loans: List<LoanRecord> = emptyList(),
     isOwner: Boolean,
     ownerEmail: String = "",
     isPrivacyMasked: Boolean = false,
@@ -112,7 +128,20 @@ fun DashboardScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isDark = isSystemInDarkTheme()
     val pendingCount = pendingTransactions.count { it.status == "PENDING" }
+    val nowMillis = System.currentTimeMillis()
+    val dueLoans = remember(loans, nowMillis) {
+        loans.filter { loan ->
+            loan.status != "PAID" &&
+                loan.status != "CANCELLED" &&
+                loan.totalRemainingPaisa > 0L &&
+                MoneyUtils.daysBetweenStartOfDays(nowMillis, loan.dueDateMillis) <= 3L
+        }.sortedBy { it.dueDateMillis }
+    }
+    val urgentDueLoansCount = remember(dueLoans, nowMillis) {
+        dueLoans.count { MoneyUtils.daysBetweenStartOfDays(nowMillis, it.dueDateMillis) <= 0L }
+    }
 
     var ownerBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var photoVersion by remember { mutableIntStateOf(0) }
@@ -162,6 +191,7 @@ fun DashboardScreen(
                             .size(56.dp)
                             .testTag("owner_photo_picker")
                             .clickable(enabled = isOwner) {
+                                AppLockGuard.suppressNextLock()
                                 photoPickerLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
@@ -423,6 +453,75 @@ fun DashboardScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("দ্রুত ট্রান্সফার")
                         }
+                    }
+                }
+            }
+        }
+
+        // 2.5 Due Date & Reminder Center Alert Card
+        if (isOwner && dueLoans.isNotEmpty()) {
+            item {
+                val hasUrgent = urgentDueLoansCount > 0
+                val cardBg = if (hasUrgent) {
+                    if (isDark) PastelCoralBgDark else PastelCoralBgLight
+                } else {
+                    if (isDark) PastelAmberBgDark else PastelAmberBgLight
+                }
+                val cardFg = if (hasUrgent) {
+                    if (isDark) PastelCoralTextDark else PastelCoralTextLight
+                } else {
+                    if (isDark) PastelAmberTextDark else PastelAmberTextLight
+                }
+                val cardBorder = if (hasUrgent) {
+                    if (isDark) PastelCoralTextDark.copy(alpha = 0.35f) else PastelCoralBorderLight
+                } else {
+                    if (isDark) PastelAmberTextDark.copy(alpha = 0.35f) else PastelAmberBorderLight
+                }
+
+                Card(
+                    onClick = onOpenLoans,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_due_reminder_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = cardBg),
+                    border = BorderStroke(1.dp, cardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = "রিমাইন্ডার",
+                            tint = cardFg,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "বকেয়া লোনের রিমাইন্ডার (${MoneyUtils.toBengaliDigits(dueLoans.size.toString())}টি)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = cardFg
+                            )
+                            Text(
+                                text = if (hasUrgent) {
+                                    "আজ বা মেয়াদোত্তীর্ণ ${MoneyUtils.toBengaliDigits(urgentDueLoansCount.toString())}টি লোন — ট্যাপ করে রিমাইন্ডার দেখুন"
+                                } else {
+                                    "আগামী ৩ দিনের মধ্যে পরিশোধের তারিখ রয়েছে — ট্যাপ করুন"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cardFg.copy(alpha = 0.9f)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = cardFg
+                        )
                     }
                 }
             }
@@ -719,7 +818,7 @@ private fun SummaryMetricCard(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+        border = BorderStroke(1.dp, iconTint.copy(alpha = 0.28f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(

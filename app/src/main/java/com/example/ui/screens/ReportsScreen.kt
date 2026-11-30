@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.AppLockGuard
 import com.example.data.ReportExporter
 import com.example.domain.Account
 import com.example.domain.LedgerTransaction
@@ -126,7 +127,10 @@ fun ReportsScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
-                onClick = { pdfLauncher.launch("${selectedCategory.name.lowercase()}_report.pdf") },
+                onClick = {
+                    AppLockGuard.suppressNextLock()
+                    pdfLauncher.launch("${selectedCategory.name.lowercase()}_report.pdf")
+                },
                 modifier = Modifier.weight(1f).testTag("export_pdf_button")
             ) {
                 Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
@@ -134,7 +138,10 @@ fun ReportsScreen(
                 Text("PDF")
             }
             OutlinedButton(
-                onClick = { csvLauncher.launch("${selectedCategory.name.lowercase()}_report.csv") },
+                onClick = {
+                    AppLockGuard.suppressNextLock()
+                    csvLauncher.launch("${selectedCategory.name.lowercase()}_report.csv")
+                },
                 modifier = Modifier.weight(1f).testTag("export_csv_button")
             ) {
                 Icon(Icons.Filled.TableChart, contentDescription = null)

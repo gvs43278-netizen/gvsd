@@ -15,12 +15,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
@@ -30,6 +33,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,17 +54,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.ReportExporter
 import com.example.domain.Account
 import com.example.domain.AccountingEngine
 import com.example.domain.AuditLog
+import com.example.domain.BalanceAddSource
+import com.example.domain.BalanceWithdrawReason
 import com.example.domain.LedgerTransaction
 import com.example.domain.MoneyUtils
+import com.example.domain.Partner
+import com.example.domain.TxDraft
 import com.example.domain.TxType
+import com.example.ui.components.AccountPickerField
+import com.example.ui.components.BdtAmountField
 import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusChip
+import com.example.ui.components.TransactionReceiptDialog
 import com.example.ui.theme.LossRed
 import com.example.ui.theme.ProfitGreen
+import java.util.UUID
 
 enum class HistoryDateFilter(val labelBn: String) {
     ALL("সব সময়"),
@@ -75,10 +88,13 @@ fun HistoryScreen(
     transactions: List<LedgerTransaction>,
     auditLogs: List<AuditLog>,
     accounts: List<Account>,
+    partners: List<Partner> = emptyList(),
     isBusy: Boolean,
     initialAccountFilter: String? = null,
     filterRequestKey: Int = 0,
-    onReverseTx: (LedgerTransaction, String, () -> Unit) -> Unit
+    onReverseTx: (LedgerTransaction, String, () -> Unit) -> Unit,
+    onEditTx: (LedgerTransaction, TxDraft, String, () -> Unit) -> Unit = { _, _, _, _ -> },
+    onNotify: (String) -> Unit = {}
 ) {
     var showAuditLogs by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -92,6 +108,8 @@ fun HistoryScreen(
 
     var reverseTarget by remember { mutableStateOf<LedgerTransaction?>(null) }
     var reverseReason by remember { mutableStateOf("") }
+    var editTarget by remember { mutableStateOf<LedgerTransaction?>(null) }
+    var receiptTargetTx by remember { mutableStateOf<LedgerTransaction?>(null) }
 
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
 
@@ -375,7 +393,7 @@ fun HistoryScreen(
                                     Text("কমিশন আয়: ${MoneyUtils.formatBdt(tx.commissionIncomePaisa)}", style = MaterialTheme.typography.bodySmall, color = ProfitGreen)
                                 }
                                 if (tx.commissionExpensePaisa > 0L) {
-                                    Text("পার্টনার কমিশন: ${MoneyUtils.formatBdt(tx.commissionExpensePaisa)}", style = MaterialTheme.typography.bodySmall, color = LossRed)
+                                    Text("পার্টনারকে দেওয়া কমিশন: ${MoneyUtils.formatBdt(tx.commissionExpensePaisa)}", style = MaterialTheme.typography.bodySmall, color = LossRed)
                                 }
                                 if (tx.externalTxId.isNotBlank()) {
                                     Text("TrxID: ${tx.externalTxId}", style = MaterialTheme.typography.labelSmall)
@@ -387,18 +405,47 @@ fun HistoryScreen(
                                     Text("রিভার্সাল কারণ: ${tx.reversalReason}", style = MaterialTheme.typography.bodySmall, color = LossRed)
                                 }
 
-                                if (!tx.reversed && tx.type != TxType.REVERSAL && tx.type != TxType.LOAN_DISBURSE && tx.type != TxType.LOAN_REPAYMENT) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            reverseTarget = tx
-                                            reverseReason = ""
-                                        },
-                                        enabled = !isBusy,
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = LossRed),
-                                        modifier = Modifier.fillMaxWidth().testTag("reverse_tx_${tx.id}")
+                                FilledTonalButton(
+                                    onClick = { receiptTargetTx = tx },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("receipt_tx_${tx.id}")
+                                ) {
+                                    Icon(Icons.Filled.ReceiptLong, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("রিসিট (Share Receipt)")
+                                }
+
+                                if (!tx.reversed && tx.type != TxType.REVERSAL) {
+                                    val canSafeEdit = tx.type != TxType.LOAN_DISBURSE && tx.type != TxType.LOAN_REPAYMENT
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(Icons.Filled.Undo, contentDescription = null)
-                                        Text(" লেনদেন সংশোধন / Reversal করুন")
+                                        if (canSafeEdit) {
+                                            OutlinedButton(
+                                                onClick = { editTarget = tx },
+                                                enabled = !isBusy,
+                                                modifier = Modifier.weight(1f).testTag("edit_tx_${tx.id}")
+                                            ) {
+                                                Icon(Icons.Filled.Edit, contentDescription = null)
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("সম্পাদনা")
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                reverseTarget = tx
+                                                reverseReason = ""
+                                            },
+                                            enabled = !isBusy,
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = LossRed),
+                                            modifier = Modifier.weight(1f).testTag("reverse_tx_${tx.id}")
+                                        ) {
+                                            Icon(Icons.Filled.Undo, contentDescription = null)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("বাতিল / Reversal")
+                                        }
                                     }
                                 }
                             }
@@ -465,4 +512,238 @@ fun HistoryScreen(
             }
         )
     }
+
+    editTarget?.let { tx ->
+        if (tx.type == TxType.PARTNER_SEND || tx.type == TxType.PARTNER_RECEIVE) {
+            val partner = partners.firstOrNull { it.id == tx.partnerId } ?: Partner(
+                id = tx.partnerId,
+                name = tx.partyName.ifBlank { "Partner" }
+            )
+            PartnerTransactionDialog(
+                partner = partner,
+                accounts = accounts,
+                isSending = tx.type == TxType.PARTNER_SEND,
+                isBusy = isBusy,
+                editingTx = tx,
+                onDismiss = { editTarget = null },
+                onSubmit = {},
+                onSubmitEdit = { draft, reason ->
+                    onEditTx(tx, draft, reason) {
+                        editTarget = null
+                    }
+                }
+            )
+        } else {
+            SafeEditGeneralTxDialog(
+                tx = tx,
+                accounts = accounts,
+                isBusy = isBusy,
+                onDismiss = { editTarget = null },
+                onSave = { draft, reason ->
+                    onEditTx(tx, draft, reason) {
+                        editTarget = null
+                    }
+                }
+            )
+        }
+    }
+
+    receiptTargetTx?.let { tx ->
+        TransactionReceiptDialog(
+            receipt = ReportExporter.buildReceiptFromTransaction(tx, accountMap),
+            onDismiss = { receiptTargetTx = null },
+            onNotify = onNotify
+        )
+    }
+}
+
+@Composable
+private fun SafeEditGeneralTxDialog(
+    tx: LedgerTransaction,
+    accounts: List<Account>,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (TxDraft, String) -> Unit
+) {
+    val hasReceive = tx.receiveAccountId.isNotBlank() || tx.receiveAmountPaisa > 0L
+    val hasPay = tx.payAccountId.isNotBlank() || tx.payAmountPaisa > 0L
+    val showCommIn = tx.commissionIncomePaisa > 0L ||
+        tx.type == TxType.CUSTOMER_TX ||
+        tx.type == TxType.MOBILE_RECHARGE ||
+        tx.type == TxType.BILL_PAYMENT
+
+    var title by remember(tx.id) { mutableStateOf(tx.title) }
+    var partyName by remember(tx.id) { mutableStateOf(tx.partyName) }
+    var phone by remember(tx.id) { mutableStateOf(tx.phone) }
+    var receiveAccId by remember(tx.id) { mutableStateOf(tx.receiveAccountId) }
+    var receiveAmtText by remember(tx.id) { mutableStateOf(historyPaisaToInput(tx.receiveAmountPaisa)) }
+    var payAccId by remember(tx.id) { mutableStateOf(tx.payAccountId) }
+    var payAmtText by remember(tx.id) { mutableStateOf(historyPaisaToInput(tx.payAmountPaisa)) }
+    var commInText by remember(tx.id) { mutableStateOf(historyPaisaToInput(tx.commissionIncomePaisa)) }
+    var extTxId by remember(tx.id) { mutableStateOf(tx.externalTxId) }
+    var dateMillis by remember(tx.id) { mutableLongStateOf(tx.businessDateMillis) }
+    var note by remember(tx.id) { mutableStateOf(tx.note) }
+    var reason by remember(tx.id) { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("লেনদেন সংশোধন (Safe Edit)", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = AccountingEngine.txTypeLabelBn(tx.type),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("শিরোনাম") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (hasReceive) {
+                    AccountPickerField(
+                        label = "গ্রহণের অ্যাকাউন্ট (+)",
+                        accounts = accounts,
+                        selectedAccountId = receiveAccId,
+                        onAccountSelected = { receiveAccId = it.id }
+                    )
+                    BdtAmountField(
+                        value = receiveAmtText,
+                        onValueChange = { receiveAmtText = it },
+                        label = "গ্রহণের পরিমাণ (+)",
+                        testTag = "safe_edit_receive_amount"
+                    )
+                }
+                if (hasPay) {
+                    AccountPickerField(
+                        label = "প্রদানের অ্যাকাউন্ট (-)",
+                        accounts = accounts,
+                        selectedAccountId = payAccId,
+                        onAccountSelected = { payAccId = it.id }
+                    )
+                    BdtAmountField(
+                        value = payAmtText,
+                        onValueChange = { payAmtText = it },
+                        label = "প্রদানের পরিমাণ (-)",
+                        testTag = "safe_edit_pay_amount"
+                    )
+                }
+                if (showCommIn) {
+                    BdtAmountField(
+                        value = commInText,
+                        onValueChange = { commInText = it },
+                        label = "কমিশন আয় (ঐচ্ছিক)"
+                    )
+                }
+                if (tx.partyName.isNotBlank() || tx.type == TxType.CUSTOMER_TX) {
+                    OutlinedTextField(
+                        value = partyName,
+                        onValueChange = { partyName = it },
+                        label = { Text("গ্রাহক / ব্যক্তির নাম") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (tx.phone.isNotBlank() || tx.type == TxType.MOBILE_RECHARGE) {
+                    OutlinedTextField(
+                        value = phone,
+                        onValueChange = { phone = it },
+                        label = { Text("মোবাইল নম্বর") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                DatePickerField(label = "তারিখ", dateMillis = dateMillis, onDateSelected = { dateMillis = it })
+                OutlinedTextField(
+                    value = extTxId,
+                    onValueChange = { extTxId = it },
+                    label = { Text("Transaction ID (ঐচ্ছিক)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("মন্তব্য / নোট") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("সংশোধনের কারণ") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (errorMsg != null) {
+                    Text(errorMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isBusy,
+                onClick = {
+                    if (title.isBlank()) {
+                        errorMsg = "শিরোনাম খালি রাখা যাবে না।"
+                        return@Button
+                    }
+                    val recAmt = if (hasReceive) (MoneyUtils.parseBdtToPaisa(receiveAmtText) ?: 0L) else 0L
+                    val payAmt = if (hasPay) (MoneyUtils.parseBdtToPaisa(payAmtText) ?: 0L) else 0L
+                    if (recAmt <= 0L && payAmt <= 0L) {
+                        errorMsg = "সঠিক টাকার পরিমাণ লিখুন।"
+                        return@Button
+                    }
+                    val commIn = if (showCommIn && commInText.isNotBlank()) (MoneyUtils.parseBdtToPaisa(commInText) ?: 0L) else 0L
+                    val newExpense = if (tx.type == TxType.SHOP_EXPENSE) payAmt else tx.expenseAmountPaisa
+                    val newCapDelta = when {
+                        tx.type == TxType.BALANCE_ADD && tx.subType == BalanceAddSource.CAPITAL -> recAmt
+                        tx.type == TxType.BALANCE_WITHDRAW && tx.subType == BalanceWithdrawReason.CAPITAL_WITHDRAWAL -> -payAmt
+                        else -> tx.capitalDeltaPaisa
+                    }
+                    val draft = TxDraft(
+                        type = tx.type,
+                        subType = tx.subType,
+                        title = title.trim(),
+                        partyName = partyName.trim(),
+                        phone = phone.trim(),
+                        receiveAccountId = if (hasReceive) receiveAccId else "",
+                        receiveAmountPaisa = recAmt,
+                        payAccountId = if (hasPay) payAccId else "",
+                        payAmountPaisa = payAmt,
+                        commissionIncomePaisa = commIn,
+                        commissionExpensePaisa = tx.commissionExpensePaisa,
+                        expenseAmountPaisa = newExpense,
+                        interestIncomePaisa = tx.interestIncomePaisa,
+                        interestExpensePaisa = tx.interestExpensePaisa,
+                        capitalDeltaPaisa = newCapDelta,
+                        externalTxId = extTxId.trim(),
+                        idempotencyKey = UUID.randomUUID().toString(),
+                        note = note.trim(),
+                        businessDateMillis = dateMillis,
+                        partnerId = tx.partnerId,
+                        loanId = tx.loanId,
+                        operatorName = tx.operatorName
+                    )
+                    onSave(draft, reason.trim().ifBlank { "নিরাপদ সংশোধন" })
+                },
+                modifier = Modifier.testTag("safe_edit_save_btn")
+            ) { Text("সংশোধন সংরক্ষণ") }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) { Text("বাতিল") }
+        }
+    )
+}
+
+private fun historyPaisaToInput(paisa: Long): String {
+    if (paisa <= 0L) return ""
+    val whole = paisa / 100L
+    val rem = paisa % 100L
+    return if (rem == 0L) whole.toString() else "$whole.${rem.toString().padStart(2, '0')}"
 }

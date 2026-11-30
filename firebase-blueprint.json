@@ -193,7 +193,7 @@
         "paidInterestPaisa": { "type": "integer" },
         "startDateMillis": { "type": "integer" },
         "dueDateMillis": { "type": "integer" },
-        "status": { "type": "string", "enum": ["ACTIVE", "PARTIAL", "PAID"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "PARTIAL", "PAID", "CANCELLED"] },
         "note": { "type": "string" },
         "createdByUid": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },

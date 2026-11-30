@@ -231,6 +231,26 @@ class BusinessViewModel(
         }
     }
 
+    fun editTransaction(
+        oldTx: LedgerTransaction,
+        newDraft: TxDraft,
+        reason: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.editTransaction(oldTx, newDraft, reason)
+            _isBusy.value = false
+            res.onSuccess {
+                _events.emit("লেনদেন নিরাপদভাবে সংশোধন ও ব্যালেন্স আপডেট হয়েছে।")
+                onSuccess()
+            }.onFailure { err ->
+                if (isQuotaExceededError(err)) _quotaExceededWarning.value = true
+                _events.emit(toBengaliFirestoreMessage(err))
+            }
+        }
+    }
+
     fun createLoan(
         direction: String,
         personName: String,
@@ -252,6 +272,50 @@ class BusinessViewModel(
             _isBusy.value = false
             res.onSuccess {
                 _events.emit("ঋণের হিসাব সফলভাবে সংরক্ষিত হয়েছে।")
+                onSuccess()
+            }.onFailure { err ->
+                if (isQuotaExceededError(err)) _quotaExceededWarning.value = true
+                _events.emit(toBengaliFirestoreMessage(err))
+            }
+        }
+    }
+
+    fun editLoan(
+        loan: LoanRecord,
+        personName: String,
+        phone: String,
+        accountId: String,
+        principalPaisa: Long,
+        interestPaisa: Long,
+        startDateMillis: Long,
+        dueDateMillis: Long,
+        note: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.editLoan(
+                loan, personName, phone, accountId,
+                principalPaisa, interestPaisa, startDateMillis, dueDateMillis, note
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _events.emit("লোনের হিসাব নিরাপদভাবে সংশোধন হয়েছে।")
+                onSuccess()
+            }.onFailure { err ->
+                if (isQuotaExceededError(err)) _quotaExceededWarning.value = true
+                _events.emit(toBengaliFirestoreMessage(err))
+            }
+        }
+    }
+
+    fun cancelLoan(loan: LoanRecord, reason: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.cancelLoan(loan, reason)
+            _isBusy.value = false
+            res.onSuccess {
+                _events.emit("লোন বাতিল এবং অ্যাকাউন্ট ব্যালেন্স পূর্বাবস্থায় ফিরেছে।")
                 onSuccess()
             }.onFailure { err ->
                 if (isQuotaExceededError(err)) _quotaExceededWarning.value = true

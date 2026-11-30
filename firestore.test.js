@@ -399,3 +399,64 @@ test("Stranger / Unauthorized user cannot read or write any business data", asyn
   await assertFails(s.collection("loans").get());
   await assertFails(s.collection("audit_logs").get());
 });
+
+test("Owner can Safe Edit and Cancel a Loan, and CANCELLED loans become immutable", async () => {
+  await seedVerifiedOwnerAndAccounts();
+  const db = ownerDb();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    db.collection("loans").doc("loan_edit_1").set({
+      direction: "RECEIVABLE",
+      personName: "রহিম মিয়া",
+      phone: "01711000000",
+      accountId: "cash",
+      principalPaisa: 500000,
+      interestPaisa: 0,
+      paidPrincipalPaisa: 0,
+      paidInterestPaisa: 0,
+      startDateMillis: Date.now() - 2000,
+      dueDateMillis: Date.now() + 86400000,
+      status: "ACTIVE",
+      note: "Initial",
+      createdByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Safe Edit personName, principalPaisa, and note succeeds for Owner
+  await assertSucceeds(
+    db.collection("loans").doc("loan_edit_1").update({
+      personName: "রহিম উদ্দিন",
+      principalPaisa: 600000,
+      note: "Edited principal",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Cannot change immutable direction field
+  await assertFails(
+    db.collection("loans").doc("loan_edit_1").update({
+      direction: "PAYABLE",
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  // Owner can mark loan CANCELLED
+  await assertSucceeds(
+    db.collection("loans").doc("loan_edit_1").update({
+      status: "CANCELLED",
+      note: "[বাতিল: ভুল এন্ট্রি]",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Once CANCELLED, further updates must be rejected
+  await assertFails(
+    db.collection("loans").doc("loan_edit_1").update({
+      status: "ACTIVE",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});

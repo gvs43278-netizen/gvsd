@@ -773,7 +773,7 @@ class BusinessRepository(
         }
     }
 
-    // --- OWNER TRANSACTION REVERSAL ---
+    // --- OWNER TRANSACTION REVERSAL & SAFE EDIT ---
 
     suspend fun reverseTransaction(tx: LedgerTransaction, reason: String): Result<String> {
         val path = "transactions/${tx.id}"
@@ -802,6 +802,11 @@ class BusinessRepository(
 
                 val partnerRef = if (tx.partnerId.isNotBlank()) db.collection("partners").document(tx.partnerId) else null
                 val partnerSnap = partnerRef?.let { transaction.get(it) }
+
+                val loanRef = if ((tx.type == TxType.LOAN_DISBURSE || tx.type == TxType.LOAN_REPAYMENT) && tx.loanId.isNotBlank()) {
+                    db.collection("loans").document(tx.loanId)
+                } else null
+                val loanSnap = loanRef?.let { transaction.get(it) }
 
                 val sameAccount = receiveAccRef != null && payAccRef != null && receiveAccRef.path == payAccRef.path
                 if (sameAccount && receiveSnap != null) {
@@ -836,6 +841,49 @@ class BusinessRepository(
                             partnerRef,
                             mapOf(
                                 "totalReceivedPaisa" to (received - tx.receiveAmountPaisa).coerceAtLeast(0L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+
+                if (loanRef != null && loanSnap != null && loanSnap.exists()) {
+                    val currentStatus = loanSnap.getString("status") ?: "ACTIVE"
+                    val principalTotal = loanSnap.getLong("principalPaisa") ?: 0L
+                    val interestTotal = loanSnap.getLong("interestPaisa") ?: 0L
+                    val paidP = loanSnap.getLong("paidPrincipalPaisa") ?: 0L
+                    val paidI = loanSnap.getLong("paidInterestPaisa") ?: 0L
+
+                    if (tx.type == TxType.LOAN_DISBURSE && currentStatus != "CANCELLED") {
+                        if (paidP > 0L || paidI > 0L) {
+                            throw IllegalStateException("এই ঋণে ইতিমধ্যে কিস্তি পরিশোধ হয়েছে; আগে কিস্তির এন্ট্রি রিভার্স করুন।")
+                        }
+                        transaction.update(
+                            loanRef,
+                            mapOf(
+                                "status" to "CANCELLED",
+                                "note" to "${loanSnap.getString("note") ?: ""} [বাতিল: ${reason.take(80)}]".trim().take(500),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else if (tx.type == TxType.LOAN_REPAYMENT && currentStatus != "CANCELLED") {
+                        val direction = loanSnap.getString("direction") ?: tx.subType
+                        val totalRepaidInTx = if (direction == "RECEIVABLE") tx.receiveAmountPaisa else tx.payAmountPaisa
+                        val interestInTx = if (direction == "RECEIVABLE") tx.interestIncomePaisa else tx.interestExpensePaisa
+                        val principalInTx = (totalRepaidInTx - interestInTx).coerceAtLeast(0L)
+                        val newPaidP = (paidP - principalInTx).coerceAtLeast(0L)
+                        val newPaidI = (paidI - interestInTx).coerceAtLeast(0L)
+                        val newStatus = when {
+                            newPaidP == 0L && newPaidI == 0L -> "ACTIVE"
+                            newPaidP >= principalTotal && newPaidI >= interestTotal -> "PAID"
+                            else -> "PARTIAL"
+                        }
+                        transaction.update(
+                            loanRef,
+                            mapOf(
+                                "paidPrincipalPaisa" to newPaidP,
+                                "paidInterestPaisa" to newPaidI,
+                                "status" to newStatus,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
@@ -903,6 +951,209 @@ class BusinessRepository(
             }.await()
 
             Result.success(revTxId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun editTransaction(
+        oldTx: LedgerTransaction,
+        newDraft: TxDraft,
+        reason: String
+    ): Result<String> {
+        val path = "transactions/${oldTx.id}"
+        return try {
+            val uid = requireUserId()
+            val email = requireUserEmail()
+            require(!oldTx.reversed && oldTx.type != TxType.REVERSAL) {
+                "রিভার্সাল করা বা বাতিল লেনদেন সম্পাদনা করা যাবে না।"
+            }
+            require(oldTx.type != TxType.LOAN_DISBURSE && oldTx.type != TxType.LOAN_REPAYMENT) {
+                "লোন বা কিস্তির হিসাব লোন লেজার থেকে সম্পাদনা বা বাতিল করুন।"
+            }
+            if (newDraft.type == TxType.INTERNAL_TRANSFER &&
+                newDraft.receiveAccountId.isNotBlank() &&
+                newDraft.receiveAccountId == newDraft.payAccountId
+            ) {
+                return Result.failure(IllegalStateException("প্রেরক ও প্রাপক অ্যাকাউন্ট একই হতে পারবে না।"))
+            }
+
+            val newTxId = "tx_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val cleanExtNew = newDraft.externalTxId.trim()
+            val cleanExtOld = oldTx.externalTxId.trim()
+            val needsNewExtKey = cleanExtNew.isNotEmpty() && !cleanExtNew.equals(cleanExtOld, ignoreCase = true)
+            val newKeyDocId = if (needsNewExtKey) {
+                AccountingEngine.buildDuplicateKey(newDraft.type, cleanExtNew, newTxId)
+            } else {
+                "edit_$newTxId"
+            }
+
+            db.runTransaction { transaction ->
+                // 1. ALL READS FIRST
+                val origRef = db.collection("transactions").document(oldTx.id)
+                val origSnap = transaction.get(origRef)
+                if (!origSnap.exists()) throw IllegalStateException("মূল লেনদেন পাওয়া যায়নি।")
+                if (origSnap.getBoolean("reversed") == true) {
+                    throw IllegalStateException("এই লেনদেনটি ইতিমধ্যে বাতিল বা সম্পাদিত হয়েছে।")
+                }
+
+                val newKeyRef = db.collection("transaction_keys").document(newKeyDocId)
+                if (needsNewExtKey && transaction.get(newKeyRef).exists()) {
+                    throw IllegalStateException("ডুপ্লিকেট Transaction ID! এই ID ইতিমধ্যে অন্য লেনদেনে ব্যবহৃত হয়েছে।")
+                }
+
+                val accountIds = listOf(
+                    oldTx.receiveAccountId,
+                    oldTx.payAccountId,
+                    newDraft.receiveAccountId,
+                    newDraft.payAccountId
+                ).filter { it.isNotBlank() }.distinct()
+
+                val accSnaps = accountIds.associateWith { id ->
+                    transaction.get(db.collection("accounts").document(id))
+                }
+                accSnaps.forEach { (id, snap) ->
+                    if (!snap.exists()) throw IllegalStateException("অ্যাকাউন্ট ($id) পাওয়া যায়নি।")
+                }
+
+                val partnerIds = listOf(oldTx.partnerId, newDraft.partnerId)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                val partnerSnaps = partnerIds.associateWith { id ->
+                    transaction.get(db.collection("partners").document(id))
+                }
+
+                // 2. COMPUTE EXACT NET ACCOUNT BALANCES
+                val accBalances = accSnaps.mapValues { (_, snap) -> snap.getLong("balancePaisa") ?: 0L }.toMutableMap()
+                if (oldTx.receiveAccountId.isNotBlank() && oldTx.receiveAmountPaisa > 0L) {
+                    accBalances[oldTx.receiveAccountId] = (accBalances[oldTx.receiveAccountId] ?: 0L) - oldTx.receiveAmountPaisa
+                }
+                if (oldTx.payAccountId.isNotBlank() && oldTx.payAmountPaisa > 0L) {
+                    accBalances[oldTx.payAccountId] = (accBalances[oldTx.payAccountId] ?: 0L) + oldTx.payAmountPaisa
+                }
+                if (newDraft.payAccountId.isNotBlank() && newDraft.payAmountPaisa > 0L) {
+                    accBalances[newDraft.payAccountId] = (accBalances[newDraft.payAccountId] ?: 0L) - newDraft.payAmountPaisa
+                }
+                if (newDraft.receiveAccountId.isNotBlank() && newDraft.receiveAmountPaisa > 0L) {
+                    accBalances[newDraft.receiveAccountId] = (accBalances[newDraft.receiveAccountId] ?: 0L) + newDraft.receiveAmountPaisa
+                }
+
+                accBalances.forEach { (id, finalBal) ->
+                    if (finalBal < 0L) {
+                        val accName = accSnaps[id]?.getString("name") ?: id
+                        throw IllegalStateException("$accName অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স থাকবে না, তাই সংশোধন সম্ভব নয়।")
+                    }
+                }
+
+                // 3. COMPUTE PARTNER BALANCES
+                val partnerStats = mutableMapOf<String, LongArray>()
+                partnerSnaps.forEach { (id, snap) ->
+                    if (snap.exists()) {
+                        partnerStats[id] = longArrayOf(
+                            snap.getLong("totalSentPaisa") ?: 0L,
+                            snap.getLong("totalReceivedPaisa") ?: 0L,
+                            snap.getLong("totalCommissionExpensePaisa") ?: 0L
+                        )
+                    }
+                }
+                if (oldTx.partnerId.isNotBlank()) {
+                    partnerStats[oldTx.partnerId]?.let { st ->
+                        if (oldTx.type == TxType.PARTNER_SEND) {
+                            st[0] -= oldTx.payAmountPaisa
+                            st[2] -= oldTx.commissionExpensePaisa
+                        } else if (oldTx.type == TxType.PARTNER_RECEIVE) {
+                            st[1] -= oldTx.receiveAmountPaisa
+                        }
+                    }
+                }
+                if (newDraft.partnerId.isNotBlank()) {
+                    partnerStats[newDraft.partnerId]?.let { st ->
+                        if (newDraft.type == TxType.PARTNER_SEND) {
+                            st[0] += newDraft.payAmountPaisa
+                            st[2] += newDraft.commissionExpensePaisa
+                        } else if (newDraft.type == TxType.PARTNER_RECEIVE) {
+                            st[1] += newDraft.receiveAmountPaisa
+                        }
+                    }
+                }
+
+                // 4. ALL WRITES AFTER ALL READS
+                accBalances.forEach { (id, finalBal) ->
+                    val origBal = accSnaps[id]?.getLong("balancePaisa") ?: 0L
+                    if (finalBal != origBal) {
+                        transaction.update(
+                            db.collection("accounts").document(id),
+                            mapOf("balancePaisa" to finalBal, "updatedAt" to FieldValue.serverTimestamp())
+                        )
+                    }
+                }
+
+                partnerStats.forEach { (id, st) ->
+                    transaction.update(
+                        db.collection("partners").document(id),
+                        mapOf(
+                            "totalSentPaisa" to st[0].coerceAtLeast(0L),
+                            "totalReceivedPaisa" to st[1].coerceAtLeast(0L),
+                            "totalCommissionExpensePaisa" to st[2].coerceAtLeast(0L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                if (needsNewExtKey) {
+                    transaction.set(
+                        newKeyRef,
+                        mapOf(
+                            "key" to newKeyDocId,
+                            "txId" to newTxId,
+                            "createdByUid" to uid,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                val editReasonText = "সম্পাদনা (Safe Edit): ${reason.ifBlank { "সংশোধিত এন্ট্রি" }}".take(300)
+                transaction.update(
+                    origRef,
+                    mapOf(
+                        "reversed" to true,
+                        "reversedByTxId" to newTxId,
+                        "reversalReason" to editReasonText,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                transaction.set(
+                    db.collection("transactions").document(newTxId),
+                    buildTransactionMap(
+                        draft = newDraft,
+                        idempotencyKey = newKeyDocId,
+                        submittedByUid = oldTx.submittedByUid.ifBlank { uid },
+                        submittedByName = oldTx.submittedByName.ifBlank { "Owner" },
+                        approvedByUid = uid
+                    )
+                )
+
+                val auditId = "aud_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+                transaction.set(
+                    db.collection("audit_logs").document(auditId),
+                    mapOf(
+                        "action" to "TX_EDITED",
+                        "actorUid" to uid,
+                        "actorEmail" to email,
+                        "targetId" to newTxId,
+                        "summary" to "নিরাপদ সম্পাদনা (${oldTx.title} → ${newDraft.title}): ${reason.ifBlank { "সংশোধন" }}",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                newTxId
+            }.await()
+
+            Result.success(newTxId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1015,6 +1266,203 @@ class BusinessRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun editLoan(
+        loan: LoanRecord,
+        personName: String,
+        phone: String,
+        accountId: String,
+        principalPaisa: Long,
+        interestPaisa: Long,
+        startDateMillis: Long,
+        dueDateMillis: Long,
+        note: String
+    ): Result<Unit> {
+        val path = "loans/${loan.id}"
+        return try {
+            val uid = requireUserId()
+            val email = requireUserEmail()
+            require(loan.status != "CANCELLED") { "বাতিল করা লোন সম্পাদনা করা যাবে না।" }
+            require(personName.isNotBlank() && principalPaisa > 0L) { "ব্যক্তির নাম ও সঠিক মূল টাকা দিন।" }
+
+            db.runTransaction { transaction ->
+                val loanRef = db.collection("loans").document(loan.id)
+                val loanSnap = transaction.get(loanRef)
+                if (!loanSnap.exists()) throw IllegalStateException("ঋণের রেকর্ড পাওয়া যায়নি।")
+                if (loanSnap.getString("status") == "CANCELLED") {
+                    throw IllegalStateException("বাতিল করা লোন সম্পাদনা করা যাবে না।")
+                }
+
+                val oldAccId = loanSnap.getString("accountId") ?: loan.accountId
+                val oldPrincipal = loanSnap.getLong("principalPaisa") ?: loan.principalPaisa
+                val paidP = loanSnap.getLong("paidPrincipalPaisa") ?: loan.paidPrincipalPaisa
+                val paidI = loanSnap.getLong("paidInterestPaisa") ?: loan.paidInterestPaisa
+                val direction = loanSnap.getString("direction") ?: loan.direction
+
+                if (principalPaisa < paidP || interestPaisa < paidI) {
+                    throw IllegalStateException("নতুন পরিমাণ ইতিমধ্যে পরিশোধিত টাকার চেয়ে কম হতে পারবে না।")
+                }
+
+                val accIds = listOf(oldAccId, accountId).filter { it.isNotBlank() }.distinct()
+                val accSnaps = accIds.associateWith { id ->
+                    transaction.get(db.collection("accounts").document(id))
+                }
+                accSnaps.forEach { (id, snap) ->
+                    if (!snap.exists()) throw IllegalStateException("অ্যাকাউন্ট ($id) পাওয়া যায়নি।")
+                }
+
+                val balances = accSnaps.mapValues { (_, snap) -> snap.getLong("balancePaisa") ?: 0L }.toMutableMap()
+                if (oldAccId.isNotBlank()) {
+                    val cur = balances[oldAccId] ?: 0L
+                    balances[oldAccId] = if (direction == "PAYABLE") cur - oldPrincipal else cur + oldPrincipal
+                }
+                if (accountId.isNotBlank()) {
+                    val cur = balances[accountId] ?: 0L
+                    balances[accountId] = if (direction == "PAYABLE") cur + principalPaisa else cur - principalPaisa
+                }
+
+                balances.forEach { (id, bal) ->
+                    if (bal < 0L) {
+                        val accName = accSnaps[id]?.getString("name") ?: id
+                        throw IllegalStateException("$accName অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স না থাকায় লোন পরিবর্তন সম্ভব নয়।")
+                    }
+                }
+
+                val newStatus = when {
+                    paidP >= principalPaisa && paidI >= interestPaisa -> "PAID"
+                    paidP > 0L || paidI > 0L -> "PARTIAL"
+                    else -> "ACTIVE"
+                }
+
+                balances.forEach { (id, bal) ->
+                    val orig = accSnaps[id]?.getLong("balancePaisa") ?: 0L
+                    if (bal != orig) {
+                        transaction.update(
+                            db.collection("accounts").document(id),
+                            mapOf("balancePaisa" to bal, "updatedAt" to FieldValue.serverTimestamp())
+                        )
+                    }
+                }
+
+                transaction.update(
+                    loanRef,
+                    mapOf(
+                        "personName" to personName.trim().take(120),
+                        "phone" to phone.trim().take(30),
+                        "accountId" to accountId,
+                        "principalPaisa" to principalPaisa,
+                        "interestPaisa" to interestPaisa,
+                        "startDateMillis" to startDateMillis,
+                        "dueDateMillis" to dueDateMillis,
+                        "status" to newStatus,
+                        "note" to note.trim().take(500),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                val auditId = "aud_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+                transaction.set(
+                    db.collection("audit_logs").document(auditId),
+                    mapOf(
+                        "action" to "LOAN_EDITED",
+                        "actorUid" to uid,
+                        "actorEmail" to email,
+                        "targetId" to loan.id,
+                        "summary" to "লোন সংশোধন: $personName (${principalPaisa / 100.0} টাকা)",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelLoan(loan: LoanRecord, reason: String): Result<Unit> {
+        val path = "loans/${loan.id}"
+        return try {
+            val uid = requireUserId()
+            val email = requireUserEmail()
+            require(loan.status != "CANCELLED") { "এই লোনটি ইতিমধ্যে বাতিল করা হয়েছে।" }
+
+            db.runTransaction { transaction ->
+                val loanRef = db.collection("loans").document(loan.id)
+                val loanSnap = transaction.get(loanRef)
+                if (!loanSnap.exists()) throw IllegalStateException("ঋণের রেকর্ড পাওয়া যায়নি।")
+                if (loanSnap.getString("status") == "CANCELLED") {
+                    throw IllegalStateException("এই লোনটি ইতিমধ্যে বাতিল করা হয়েছে।")
+                }
+
+                val paidP = loanSnap.getLong("paidPrincipalPaisa") ?: 0L
+                val paidI = loanSnap.getLong("paidInterestPaisa") ?: 0L
+                if (paidP > 0L || paidI > 0L) {
+                    throw IllegalStateException("এই ঋণে ইতিমধ্যে কিস্তি পরিশোধ হয়েছে; আগে ইতিহাস থেকে কিস্তির লেনদেন রিভার্স করুন।")
+                }
+
+                val accId = loanSnap.getString("accountId") ?: loan.accountId
+                val principal = loanSnap.getLong("principalPaisa") ?: loan.principalPaisa
+                val direction = loanSnap.getString("direction") ?: loan.direction
+
+                val accRef = db.collection("accounts").document(accId)
+                val accSnap = transaction.get(accRef)
+                if (!accSnap.exists()) throw IllegalStateException("অ্যাকাউন্ট পাওয়া যায়নি।")
+
+                val curBal = accSnap.getLong("balancePaisa") ?: 0L
+                val restoredBal = if (direction == "PAYABLE") curBal - principal else curBal + principal
+                if (restoredBal < 0L) {
+                    val accName = accSnap.getString("name") ?: accId
+                    throw IllegalStateException("$accName অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স না থাকায় ধার বাতিল করা যাচ্ছে না।")
+                }
+
+                transaction.update(
+                    accRef,
+                    mapOf("balancePaisa" to restoredBal, "updatedAt" to FieldValue.serverTimestamp())
+                )
+
+                val existingNote = loanSnap.getString("note") ?: ""
+                val cancelReason = reason.trim().ifBlank { "Owner কর্তৃক বাতিল" }
+                val updatedNote = if (existingNote.isBlank()) {
+                    "[বাতিল: $cancelReason]"
+                } else {
+                    "$existingNote | [বাতিল: $cancelReason]"
+                }.take(500)
+
+                transaction.update(
+                    loanRef,
+                    mapOf(
+                        "status" to "CANCELLED",
+                        "note" to updatedNote,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                val auditId = "aud_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+                transaction.set(
+                    db.collection("audit_logs").document(auditId),
+                    mapOf(
+                        "action" to "LOAN_CANCELLED",
+                        "actorUid" to uid,
+                        "actorEmail" to email,
+                        "targetId" to loan.id,
+                        "summary" to "লোন বাতিল (${loan.personName}): $cancelReason",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

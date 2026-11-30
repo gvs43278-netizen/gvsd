@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,12 +24,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WarningAmber
@@ -36,9 +43,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -58,6 +67,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppLockGuard
+import com.example.data.ReportExporter
+import com.example.data.TransactionReceiptData
 import com.example.domain.Account
 import com.example.domain.BusinessConstants
 import com.example.domain.LoanRecord
@@ -67,8 +79,20 @@ import com.example.ui.components.AccountPickerField
 import com.example.ui.components.BdtAmountField
 import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.PersonInitialAvatar
 import com.example.ui.components.StatusChip
+import com.example.ui.components.TransactionReceiptDialog
 import com.example.ui.theme.LossRed
+import com.example.ui.theme.PastelAmberBgDark
+import com.example.ui.theme.PastelAmberBgLight
+import com.example.ui.theme.PastelAmberBorderLight
+import com.example.ui.theme.PastelAmberTextDark
+import com.example.ui.theme.PastelAmberTextLight
+import com.example.ui.theme.PastelCoralBgDark
+import com.example.ui.theme.PastelCoralBgLight
+import com.example.ui.theme.PastelCoralBorderLight
+import com.example.ui.theme.PastelCoralTextDark
+import com.example.ui.theme.PastelCoralTextLight
 import com.example.ui.theme.PendingAmber
 import com.example.ui.theme.ProfitGreen
 import kotlinx.coroutines.flow.Flow
@@ -100,21 +124,51 @@ fun LoansScreen(
         note: String,
         onSuccess: () -> Unit
     ) -> Unit,
+    onEditLoan: (
+        loan: LoanRecord,
+        personName: String,
+        phone: String,
+        accountId: String,
+        principalPaisa: Long,
+        interestPaisa: Long,
+        startDateMillis: Long,
+        dueDateMillis: Long,
+        note: String,
+        onSuccess: () -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onCancelLoan: (LoanRecord, String, () -> Unit) -> Unit = { _, _, _ -> },
+    onOpenLoanLedger: (direction: String, personName: String) -> Unit = { _, _ -> },
     onNotify: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val isDark = isSystemInDarkTheme()
     var selectedDirection by remember { mutableStateOf("RECEIVABLE") }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showReminderCenter by remember { mutableStateOf(false) }
     var repayTargetLoan by remember { mutableStateOf<LoanRecord?>(null) }
+    var editTargetLoan by remember { mutableStateOf<LoanRecord?>(null) }
+    var cancelTargetLoan by remember { mutableStateOf<LoanRecord?>(null) }
     var historyTargetLoan by remember { mutableStateOf<LoanRecord?>(null) }
+    var receiptTargetData by remember { mutableStateOf<TransactionReceiptData?>(null) }
 
+    val nowMillis = System.currentTimeMillis()
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val filteredLoans = remember(loans, selectedDirection) {
         loans.filter { it.direction == selectedDirection }
     }
     val totalRemaining = filteredLoans
-        .filter { it.status != "PAID" }
+        .filter { it.status != "PAID" && it.status != "CANCELLED" }
         .sumOf { it.totalRemainingPaisa }
+
+    val dueAlertLoans = remember(loans, nowMillis) {
+        loans.filter { loan ->
+            loan.status != "PAID" && loan.status != "CANCELLED" && loan.totalRemainingPaisa > 0L &&
+                MoneyUtils.daysBetweenStartOfDays(nowMillis, loan.dueDateMillis) <= 3L
+        }.sortedBy { it.dueDateMillis }
+    }
+    val urgentDueCount = remember(dueAlertLoans, nowMillis) {
+        dueAlertLoans.count { MoneyUtils.daysBetweenStartOfDays(nowMillis, it.dueDateMillis) <= 0L }
+    }
 
     Scaffold(
         floatingActionButton = {
@@ -155,10 +209,78 @@ fun LoansScreen(
                 )
             }
 
+            // Due Date & Reminder Center Banner
+            if (dueAlertLoans.isNotEmpty()) {
+                val hasUrgent = urgentDueCount > 0
+                val bannerBg = if (hasUrgent) {
+                    if (isDark) PastelCoralBgDark else PastelCoralBgLight
+                } else {
+                    if (isDark) PastelAmberBgDark else PastelAmberBgLight
+                }
+                val bannerFg = if (hasUrgent) {
+                    if (isDark) PastelCoralTextDark else PastelCoralTextLight
+                } else {
+                    if (isDark) PastelAmberTextDark else PastelAmberTextLight
+                }
+                val bannerBorder = if (hasUrgent) {
+                    if (isDark) PastelCoralTextDark.copy(alpha = 0.35f) else PastelCoralBorderLight
+                } else {
+                    if (isDark) PastelAmberTextDark.copy(alpha = 0.35f) else PastelAmberBorderLight
+                }
+
+                Card(
+                    onClick = { showReminderCenter = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("loan_reminder_center_banner"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = bannerBg),
+                    border = BorderStroke(1.dp, bannerBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = "রিমাইন্ডার সেন্টার",
+                            tint = bannerFg,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "রিমাইন্ডার সেন্টার: ${MoneyUtils.toBengaliDigits(dueAlertLoans.size.toString())}টি লোন",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = bannerFg
+                            )
+                            Text(
+                                text = if (hasUrgent) {
+                                    "আজ বা মেয়াদোত্তীর্ণ ${MoneyUtils.toBengaliDigits(urgentDueCount.toString())}টি — ট্যাপ করে বার্তা কপি/শেয়ার করুন"
+                                } else {
+                                    "আগামী ৩ দিনের মধ্যে পরিশোধের তারিখ রয়েছে — ট্যাপ করুন"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = bannerFg.copy(alpha = 0.9f)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = bannerFg
+                        )
+                    }
+                }
+            }
+
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = if (selectedDirection == "RECEIVABLE") {
@@ -179,18 +301,19 @@ fun LoansScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (selectedDirection == "RECEIVABLE") "মোট লোন পাওনা" else "মোট লোন দেনা",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "লোন মূল টাকা লাভ-ক্ষতি হিসেবে গণনা হয় না",
+                            text = "ব্যক্তির নামে ট্যাপ করে লেনদেনের হিসাব দেখুন • মূল টাকা লাভ-ক্ষতিতে গণনা নয়",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = MoneyUtils.formatBdt(totalRemaining),
                         style = MaterialTheme.typography.titleMedium,
@@ -219,10 +342,11 @@ fun LoansScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredLoans, key = { it.id }) { loan ->
-                        val nowMillis = System.currentTimeMillis()
                         val daysDelta = MoneyUtils.daysBetweenStartOfDays(nowMillis, loan.dueDateMillis)
-                        val overdue = loan.status != "PAID" && loan.totalRemainingPaisa > 0L && daysDelta < 0L
-                        val dueSoon = loan.status != "PAID" && loan.totalRemainingPaisa > 0L && daysDelta in 0L..3L
+                        val isCancelled = loan.status == "CANCELLED"
+                        val isPaid = loan.status == "PAID"
+                        val overdue = !isCancelled && !isPaid && loan.totalRemainingPaisa > 0L && daysDelta < 0L
+                        val dueSoon = !isCancelled && !isPaid && loan.totalRemainingPaisa > 0L && daysDelta in 0L..3L
                         val accountDisplay = accountMap[loan.accountId]?.displayName ?: loan.accountId
                         val totalLoanAmount = loan.principalPaisa + loan.interestPaisa
                         val totalPaidAmount = loan.paidPrincipalPaisa + loan.paidInterestPaisa
@@ -236,7 +360,8 @@ fun LoansScreen(
                             border = BorderStroke(
                                 if (overdue || dueSoon) 1.5.dp else 1.dp,
                                 when {
-                                    loan.status == "PAID" -> ProfitGreen.copy(alpha = 0.35f)
+                                    isCancelled -> MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                    isPaid -> ProfitGreen.copy(alpha = 0.35f)
                                     overdue -> LossRed.copy(alpha = 0.65f)
                                     dueSoon -> PendingAmber.copy(alpha = 0.65f)
                                     else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.32f)
@@ -248,32 +373,53 @@ fun LoansScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("loan_person_${loan.id}")
+                                        .clickable { onOpenLoanLedger(loan.direction, loan.personName) },
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = loan.personName,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        if (loan.phone.isNotBlank()) {
-                                            Text(
-                                                text = loan.phone,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        PersonInitialAvatar(name = loan.personName, size = 38.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    text = loan.personName,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                    contentDescription = "লোন হিসাব",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            if (loan.phone.isNotBlank()) {
+                                                Text(
+                                                    text = loan.phone,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                     val badgeLabel = when {
-                                        loan.status == "PAID" -> "Settled (পরিশোধিত)"
+                                        isCancelled -> "Cancelled (বাতিল)"
+                                        isPaid -> "Settled (পরিশোধিত)"
                                         overdue -> "Active • মেয়াদোত্তীর্ণ"
                                         loan.status == "PARTIAL" -> "Active • আংশিক"
                                         else -> "Active (সক্রিয়)"
                                     }
                                     val badgeColor = when {
-                                        loan.status == "PAID" -> ProfitGreen
+                                        isCancelled -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        isPaid -> ProfitGreen
                                         overdue -> LossRed
                                         else -> PendingAmber
                                     }
@@ -281,7 +427,7 @@ fun LoansScreen(
                                 }
 
                                 // Due-date Highlight Banner
-                                if (loan.status != "PAID" && loan.totalRemainingPaisa > 0L) {
+                                if (!isCancelled && !isPaid && loan.totalRemainingPaisa > 0L) {
                                     val dueBannerColor = when {
                                         overdue -> LossRed
                                         dueSoon -> PendingAmber
@@ -361,10 +507,10 @@ fun LoansScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "বাকি ব্যালেন্স: ${MoneyUtils.formatBdt(loan.totalRemainingPaisa)}",
+                                        text = if (isCancelled) "বাকি ব্যালেন্স: ৳০ (বাতিল)" else "বাকি ব্যালেন্স: ${MoneyUtils.formatBdt(loan.totalRemainingPaisa)}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (loan.totalRemainingPaisa > 0L) {
+                                        color = if (!isCancelled && loan.totalRemainingPaisa > 0L) {
                                             if (selectedDirection == "RECEIVABLE") ProfitGreen else LossRed
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -384,7 +530,7 @@ fun LoansScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    if (loan.status != "PAID" && loan.totalRemainingPaisa > 0L) {
+                                    if (!isCancelled && !isPaid && loan.totalRemainingPaisa > 0L) {
                                         Button(
                                             onClick = { repayTargetLoan = loan },
                                             modifier = Modifier
@@ -406,16 +552,60 @@ fun LoansScreen(
                                     }
                                 }
 
-                                if (loan.status != "PAID" && loan.totalRemainingPaisa > 0L) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        receiptTargetData = ReportExporter.buildReceiptFromLoan(loan, accountMap)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("loan_receipt_${loan.id}")
+                                ) {
+                                    Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("রিসিট (Share Receipt)")
+                                }
+
+                                if (!isCancelled) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { editTargetLoan = loan },
+                                            enabled = !isBusy,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("loan_edit_${loan.id}")
+                                        ) {
+                                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("সম্পাদনা")
+                                        }
+                                        if (loan.paidPrincipalPaisa == 0L && loan.paidInterestPaisa == 0L) {
+                                            OutlinedButton(
+                                                onClick = { cancelTargetLoan = loan },
+                                                enabled = !isBusy,
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = LossRed),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("loan_cancel_${loan.id}")
+                                            ) {
+                                                Icon(Icons.Filled.Cancel, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("বাতিল")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (!isCancelled && !isPaid && loan.totalRemainingPaisa > 0L) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         OutlinedButton(
                                             onClick = {
-                                                val msg = buildBanglaLoanReminderMessage(loan)
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                cm.setPrimaryClip(ClipData.newPlainText("লোন রিমাইন্ডার", msg))
+                                                copyLoanReminder(context, loan)
                                                 onNotify("ভদ্র বাংলা রিমাইন্ডার বার্তা কপি করা হয়েছে।")
                                             },
                                             modifier = Modifier
@@ -428,18 +618,7 @@ fun LoansScreen(
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                val msg = buildBanglaLoanReminderMessage(loan)
-                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "text/plain"
-                                                    putExtra(Intent.EXTRA_TEXT, msg)
-                                                }
-                                                try {
-                                                    context.startActivity(
-                                                        Intent.createChooser(shareIntent, "রিমাইন্ডার শেয়ার করুন")
-                                                    )
-                                                } catch (_: Exception) {
-                                                    onNotify("শেয়ার করার অ্যাপ পাওয়া যায়নি।")
-                                                }
+                                                shareLoanReminder(context, loan, onNotify)
                                             },
                                             modifier = Modifier
                                                 .weight(1f)
@@ -458,6 +637,71 @@ fun LoansScreen(
                 }
             }
         }
+    }
+
+    if (showReminderCenter) {
+        AlertDialog(
+            onDismissRequest = { showReminderCenter = false },
+            title = { Text("লোন রিমাইন্ডার সেন্টার", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    dueAlertLoans.forEach { loan ->
+                        val delta = MoneyUtils.daysBetweenStartOfDays(nowMillis, loan.dueDateMillis)
+                        val tag = when {
+                            delta < 0L -> "${MoneyUtils.toBengaliDigits((-delta).toString())} দিন মেয়াদোত্তীর্ণ"
+                            delta == 0L -> "আজই পরিশোধের তারিখ"
+                            else -> "${MoneyUtils.toBengaliDigits(delta.toString())} দিন বাকি"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(loan.personName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        MoneyUtils.formatBdt(loan.totalRemainingPaisa),
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (loan.direction == "RECEIVABLE") ProfitGreen else LossRed
+                                    )
+                                }
+                                Text(
+                                    "${if (loan.direction == "RECEIVABLE") "পাওনা" else "দেনা"} • $tag (${MoneyUtils.formatDateBn(loan.dueDateMillis)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (delta <= 0L) LossRed else PendingAmber
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            copyLoanReminder(context, loan)
+                                            onNotify("${loan.personName}-এর রিমাইন্ডার কপি হয়েছে।")
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("কপি") }
+                                    Button(
+                                        onClick = { shareLoanReminder(context, loan, onNotify) },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("শেয়ার") }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showReminderCenter = false }) { Text("বন্ধ করুন") }
+            }
+        )
     }
 
     if (showCreateDialog) {
@@ -488,6 +732,33 @@ fun LoansScreen(
         )
     }
 
+    editTargetLoan?.let { loan ->
+        EditLoanDialog(
+            loan = loan,
+            accounts = accounts,
+            isBusy = isBusy,
+            onDismiss = { editTargetLoan = null },
+            onSave = { name, phone, accId, principal, interest, start, due, note ->
+                onEditLoan(loan, name, phone, accId, principal, interest, start, due, note) {
+                    editTargetLoan = null
+                }
+            }
+        )
+    }
+
+    cancelTargetLoan?.let { loan ->
+        CancelLoanDialog(
+            loan = loan,
+            isBusy = isBusy,
+            onDismiss = { cancelTargetLoan = null },
+            onConfirm = { reason ->
+                onCancelLoan(loan, reason) {
+                    cancelTargetLoan = null
+                }
+            }
+        )
+    }
+
     historyTargetLoan?.let { loan ->
         val repayments by observeRepayments(loan.id).collectAsStateWithLifecycle(initialValue = emptyList())
         AlertDialog(
@@ -497,13 +768,35 @@ fun LoansScreen(
                 if (repayments.isEmpty()) {
                     Text("এখনো কোনো কিস্তি পরিশোধ করা হয়নি।")
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         repayments.forEach { rep ->
                             val repAcc = accountMap[rep.accountId]?.displayName ?: rep.accountId
-                            Text(
-                                "${MoneyUtils.formatDateBn(rep.repaymentDateMillis)} ($repAcc): আসল ${MoneyUtils.formatBdt(rep.principalPaidPaisa)}, সুদ ${MoneyUtils.formatBdt(rep.interestPaidPaisa)}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${MoneyUtils.formatDateBn(rep.repaymentDateMillis)} ($repAcc): আসল ${MoneyUtils.formatBdt(rep.principalPaidPaisa)}, সুদ ${MoneyUtils.formatBdt(rep.interestPaidPaisa)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        receiptTargetData = ReportExporter.buildReceiptFromRepayment(loan, rep, accountMap)
+                                    },
+                                    modifier = Modifier.testTag("repayment_receipt_${rep.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ReceiptLong,
+                                        contentDescription = "কিস্তির রিসিট",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -512,6 +805,34 @@ fun LoansScreen(
                 Button(onClick = { historyTargetLoan = null }) { Text("বন্ধ করুন") }
             }
         )
+    }
+
+    receiptTargetData?.let { receipt ->
+        TransactionReceiptDialog(
+            receipt = receipt,
+            onDismiss = { receiptTargetData = null },
+            onNotify = onNotify
+        )
+    }
+}
+
+private fun copyLoanReminder(context: Context, loan: LoanRecord) {
+    val msg = buildBanglaLoanReminderMessage(loan)
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("লোন রিমাইন্ডার", msg))
+}
+
+private fun shareLoanReminder(context: Context, loan: LoanRecord, onNotify: (String) -> Unit) {
+    val msg = buildBanglaLoanReminderMessage(loan)
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, msg)
+    }
+    try {
+        AppLockGuard.suppressNextLock()
+        context.startActivity(Intent.createChooser(shareIntent, "রিমাইন্ডার শেয়ার করুন"))
+    } catch (_: Exception) {
+        onNotify("শেয়ার করার অ্যাপ পাওয়া যায়নি।")
     }
 }
 
@@ -527,16 +848,18 @@ fun buildBanglaLoanReminderMessage(loan: LoanRecord): String {
 }
 
 @Composable
-private fun CreateLoanDialog(
+fun CreateLoanDialog(
     initialDirection: String,
     accounts: List<Account>,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, Long, Long, Long, Long, String) -> Unit
+    onSave: (String, String, String, String, Long, Long, Long, Long, String) -> Unit,
+    initialPersonName: String = "",
+    initialPhone: String = ""
 ) {
     var direction by remember { mutableStateOf(initialDirection) }
-    var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf(initialPersonName) }
+    var phone by remember { mutableStateOf(initialPhone) }
     var accountId by remember { mutableStateOf(BusinessConstants.ACC_CASH) }
     var principalText by remember { mutableStateOf("") }
     var interestText by remember { mutableStateOf("") }
@@ -633,7 +956,129 @@ private fun CreateLoanDialog(
 }
 
 @Composable
-private fun RepayLoanDialog(
+fun EditLoanDialog(
+    loan: LoanRecord,
+    accounts: List<Account>,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, Long, Long, Long, Long, String) -> Unit
+) {
+    var name by remember(loan.id) { mutableStateOf(loan.personName) }
+    var phone by remember(loan.id) { mutableStateOf(loan.phone) }
+    var accountId by remember(loan.id) { mutableStateOf(loan.accountId.ifBlank { BusinessConstants.ACC_CASH }) }
+    var principalText by remember(loan.id) { mutableStateOf(paisaToInputString(loan.principalPaisa)) }
+    var interestText by remember(loan.id) { mutableStateOf(paisaToInputString(loan.interestPaisa)) }
+    var startDate by remember(loan.id) { mutableLongStateOf(loan.startDateMillis) }
+    var dueDate by remember(loan.id) { mutableLongStateOf(loan.dueDateMillis) }
+    var note by remember(loan.id) { mutableStateOf(loan.note) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("লোন সংশোধন (Safe Edit)", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("ব্যক্তির নাম") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("মোবাইল (ঐচ্ছিক)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AccountPickerField(
+                    label = "অ্যাকাউন্ট",
+                    accounts = accounts,
+                    selectedAccountId = accountId,
+                    onAccountSelected = { accountId = it.id }
+                )
+                BdtAmountField(
+                    value = principalText,
+                    onValueChange = { principalText = it },
+                    label = "মূল টাকা (Principal)",
+                    testTag = "edit_loan_principal"
+                )
+                BdtAmountField(
+                    value = interestText,
+                    onValueChange = { interestText = it },
+                    label = "সুদ (ঐচ্ছিক)"
+                )
+                DatePickerField(label = "শুরুর তারিখ", dateMillis = startDate, onDateSelected = { startDate = it })
+                DatePickerField(label = "পরিশোধের তারিখ", dateMillis = dueDate, onDateSelected = { dueDate = it })
+                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("নোট / মন্তব্য") }, modifier = Modifier.fillMaxWidth())
+                if (errorMsg != null) Text(errorMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isBusy,
+                onClick = {
+                    val p = MoneyUtils.parseBdtToPaisa(principalText)
+                    if (name.isBlank() || p == null || p <= 0L) {
+                        errorMsg = "ব্যক্তির নাম ও সঠিক মূল টাকা দিন।"
+                        return@Button
+                    }
+                    val intr = if (interestText.isBlank()) 0L else (MoneyUtils.parseBdtToPaisa(interestText) ?: 0L)
+                    if (p < loan.paidPrincipalPaisa || intr < loan.paidInterestPaisa) {
+                        errorMsg = "ইতিমধ্যে পরিশোধিত টাকার (${MoneyUtils.formatBdt(loan.paidPrincipalPaisa)}) চেয়ে কম করা যাবে না।"
+                        return@Button
+                    }
+                    onSave(name.trim(), phone.trim(), accountId, p, intr, startDate, dueDate, note.trim())
+                },
+                modifier = Modifier.testTag("edit_loan_save_button")
+            ) { Text("সংশোধন সংরক্ষণ") }
+        },
+        dismissButton = { OutlinedButton(onClick = onDismiss) { Text("বাতিল") } }
+    )
+}
+
+@Composable
+fun CancelLoanDialog(
+    loan: LoanRecord,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var reason by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("লোন বাতিল নিশ্চিতকরণ", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "${loan.personName}-এর ${MoneyUtils.formatBdt(loan.principalPaisa)} টাকার এই লোনটি বাতিল করলে সংশ্লিষ্ট অ্যাকাউন্ট ব্যালেন্স পূর্বের অবস্থায় ফিরে যাবে।"
+                )
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("বাতিলের কারণ (ঐচ্ছিক)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isBusy,
+                colors = ButtonDefaults.buttonColors(containerColor = LossRed),
+                onClick = { onConfirm(reason.trim().ifBlank { "ভুল এন্ট্রি বাতিল" }) },
+                modifier = Modifier.testTag("confirm_cancel_loan_btn")
+            ) { Text("লোন বাতিল করুন") }
+        },
+        dismissButton = { OutlinedButton(onClick = onDismiss) { Text("ফিরে যান") } }
+    )
+}
+
+@Composable
+fun RepayLoanDialog(
     loan: LoanRecord,
     accounts: List<Account>,
     isBusy: Boolean,

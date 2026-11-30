@@ -152,7 +152,7 @@ service cloud.firestore {
              data.paidInterestPaisa is int && data.paidInterestPaisa >= 0 && data.paidInterestPaisa <= data.interestPaisa &&
              data.startDateMillis is int && data.startDateMillis > 0 &&
              data.dueDateMillis is int && data.dueDateMillis > 0 &&
-             data.status in ['ACTIVE', 'PARTIAL', 'PAID'] &&
+             data.status in ['ACTIVE', 'PARTIAL', 'PAID', 'CANCELLED'] &&
              data.note is string && data.note.size() <= 500 &&
              data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -384,12 +384,17 @@ service cloud.firestore {
       allow update: if isValidId(loanId) &&
                        isOwner() &&
                        isValidLoan(incoming()) &&
-                       existing().status != 'PAID' &&
+                       existing().status != 'CANCELLED' &&
                        incoming().direction == existing().direction &&
-                       incoming().principalPaisa == existing().principalPaisa &&
                        incoming().createdByUid == existing().createdByUid &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['paidPrincipalPaisa', 'paidInterestPaisa', 'status', 'note', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'personName', 'phone', 'accountId',
+                         'principalPaisa', 'interestPaisa',
+                         'paidPrincipalPaisa', 'paidInterestPaisa',
+                         'startDateMillis', 'dueDateMillis',
+                         'status', 'note', 'updatedAt'
+                       ]);
       allow delete: if false;
 
       match /repayments/{repaymentId} {

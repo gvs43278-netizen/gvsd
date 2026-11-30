@@ -1,6 +1,9 @@
 package com.example
 
+import androidx.test.core.app.ApplicationProvider
 import com.example.data.BackupRestoreManager
+import com.example.data.OwnerProfileStorage
+import com.example.data.ReportExporter
 import com.example.domain.Account
 import com.example.domain.AccountingEngine
 import com.example.domain.BalanceAddSource
@@ -8,6 +11,7 @@ import com.example.domain.BalanceWithdrawReason
 import com.example.domain.BusinessConstants
 import com.example.domain.LedgerTransaction
 import com.example.domain.LoanRecord
+import com.example.domain.LoanRepayment
 import com.example.domain.MoneyUtils
 import com.example.domain.TxType
 import com.example.ui.screens.buildBanglaLoanReminderMessage
@@ -267,5 +271,123 @@ class BusinessAccountingTest {
         val reminder = buildBanglaLoanReminderMessage(loan)
         assertTrue(reminder.contains("করিম"))
         assertTrue(reminder.contains("৳২,৫০০"))
+    }
+
+    @Test
+    fun `ledger formatting helpers and cancelled loan exclusion work cleanly`() {
+        assertEquals("৳১৫,০০০.০০", MoneyUtils.formatBdtFixedDecimals(1_500_000L))
+        assertEquals("৳১,২৩৪.৫০", MoneyUtils.formatBdtFixedDecimals(123_450L))
+        assertEquals("বিকাশ", MoneyUtils.methodLabelBn("BKASH"))
+        assertEquals("নগদ", MoneyUtils.methodLabelBn("NAGAD"))
+        assertEquals("ক্যাশ", MoneyUtils.methodLabelBn("CASH"))
+        assertEquals("উপায়", MoneyUtils.methodLabelBn("UPAY"))
+        assertEquals("ব্যাংক", MoneyUtils.methodLabelBn("BANK"))
+
+        val cancelledLoan = LoanRecord(
+            id = "loan_cancelled",
+            direction = "RECEIVABLE",
+            personName = "বাদ দেওয়া",
+            accountId = BusinessConstants.ACC_CASH,
+            principalPaisa = 900_000L,
+            startDateMillis = 1_700_000_000_000L,
+            dueDateMillis = 1_700_100_000_000L,
+            status = "CANCELLED"
+        )
+        assertFalse(cancelledLoan.isOverdue(nowMillis = 1_800_000_000_000L))
+        val summary = AccountingEngine.computeDashboardSummary(
+            accounts = BusinessConstants.DEFAULT_ACCOUNTS,
+            transactions = emptyList(),
+            loans = listOf(cancelledLoan)
+        )
+        assertEquals(0L, summary.totalLoanReceivablePaisa)
+    }
+
+    @Test
+    fun `app lock salted sha256 pin verification and clear work cleanly`() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        OwnerProfileStorage.clearAppLock(ctx)
+        assertFalse(OwnerProfileStorage.isAppLockEnabled(ctx))
+
+        OwnerProfileStorage.setAppPinAndEnable(ctx, "2580", biometricEnabled = true)
+        assertTrue(OwnerProfileStorage.isAppLockEnabled(ctx))
+        assertTrue(OwnerProfileStorage.verifyAppPin(ctx, "2580"))
+        assertFalse(OwnerProfileStorage.verifyAppPin(ctx, "0000"))
+
+        OwnerProfileStorage.clearAppLock(ctx)
+        assertFalse(OwnerProfileStorage.isAppLockEnabled(ctx))
+        assertFalse(OwnerProfileStorage.verifyAppPin(ctx, "2580"))
+    }
+
+    @Test
+    fun `partner photo storage generates deterministic unique files per partner`() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val samadFile = OwnerProfileStorage.getPartnerPhotoFile(ctx, BusinessConstants.PARTNER_SAMAD)
+        val jahirFile = OwnerProfileStorage.getPartnerPhotoFile(ctx, BusinessConstants.PARTNER_JAHIR)
+        val arifulFile = OwnerProfileStorage.getPartnerPhotoFile(ctx, BusinessConstants.PARTNER_ARIFUL)
+
+        assertTrue(samadFile.name.startsWith("partner_"))
+        assertTrue(samadFile.name.endsWith(".jpg"))
+        assertEquals(samadFile.absolutePath, OwnerProfileStorage.getPartnerPhotoFile(ctx, "  SAMAD_BHAI ").absolutePath)
+        assertFalse(samadFile.absolutePath == jahirFile.absolutePath)
+        assertFalse(jahirFile.absolutePath == arifulFile.absolutePath)
+    }
+
+    @Test
+    fun `receipt builders produce formatted data for partner, loan, repayment, and general transactions`() {
+        val accountMap = BusinessConstants.DEFAULT_ACCOUNTS.associateBy { it.id }
+        val now = 1_700_000_000_000L
+
+        val partnerTx = LedgerTransaction(
+            id = "tx_partner_123",
+            type = TxType.PARTNER_SEND,
+            title = "পার্টনার প্রেরণ: Samad Bhai",
+            partyName = "Samad Bhai",
+            payAccountId = BusinessConstants.ACC_BKASH_1,
+            payAmountPaisa = 1_500_000L,
+            externalTxId = "BKS998877",
+            note = "দোকান হিসাব",
+            businessDateMillis = now
+        )
+        val partnerReceipt = ReportExporter.buildReceiptFromTransaction(partnerTx, accountMap)
+        assertEquals("RECEIPT", partnerReceipt.headerTag)
+        assertEquals("Samad Bhai", partnerReceipt.partyName)
+        assertEquals("৳১৫,০০০.০০", partnerReceipt.amountFormatted)
+        assertEquals("BKS998877", partnerReceipt.referenceId)
+        assertEquals("PAID", partnerReceipt.stampText)
+        assertEquals("দোকান হিসাব", partnerReceipt.note)
+
+        val loan = LoanRecord(
+            id = "loan_987654",
+            direction = "RECEIVABLE",
+            personName = "রহিম মিয়া",
+            phone = "01700000000",
+            accountId = BusinessConstants.ACC_CASH,
+            principalPaisa = 500_000L,
+            interestPaisa = 0L,
+            paidPrincipalPaisa = 200_000L,
+            startDateMillis = now,
+            dueDateMillis = now + 86_400_000L,
+            status = "PARTIAL",
+            note = "জরুরি ধার"
+        )
+        val loanReceipt = ReportExporter.buildReceiptFromLoan(loan, accountMap)
+        assertEquals("রহিম মিয়া", loanReceipt.partyName)
+        assertEquals("৳৫,০০০.০০", loanReceipt.amountFormatted)
+        assertEquals("RECORDED", loanReceipt.stampText)
+
+        val rep = LoanRepayment(
+            id = "rep_112233",
+            loanId = loan.id,
+            principalPaidPaisa = 200_000L,
+            interestPaidPaisa = 0L,
+            accountId = BusinessConstants.ACC_NAGAD,
+            repaymentDateMillis = now,
+            note = "প্রথম কিস্তি",
+            txId = "tx_rep_1"
+        )
+        val repReceipt = ReportExporter.buildReceiptFromRepayment(loan, rep, accountMap)
+        assertEquals("৳২,০০০.০০", repReceipt.amountFormatted)
+        assertEquals("PAID", repReceipt.stampText)
+        assertTrue(repReceipt.paymentMethodLabel.contains("Nagad"))
     }
 }

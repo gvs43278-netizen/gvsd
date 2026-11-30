@@ -287,7 +287,7 @@ data class LoanRecord(
     val totalRemainingPaisa: Long get() = remainingPrincipalPaisa + remainingInterestPaisa
 
     fun isOverdue(nowMillis: Long = System.currentTimeMillis()): Boolean {
-        return status != "PAID" && totalRemainingPaisa > 0L && dueDateMillis < nowMillis
+        return status != "PAID" && status != "CANCELLED" && totalRemainingPaisa > 0L && dueDateMillis < nowMillis
     }
 }
 

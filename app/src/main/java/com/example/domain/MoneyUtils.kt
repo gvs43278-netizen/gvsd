@@ -72,6 +72,26 @@ object MoneyUtils {
         return if (useBengaliDigits) toBengaliDigits(full) else full
     }
 
+    fun formatBdtFixedDecimals(
+        paisa: Long,
+        useBengaliDigits: Boolean = true,
+        showSign: Boolean = false
+    ): String {
+        val isNegative = paisa < 0L
+        val absPaisa = abs(paisa)
+        val taka = absPaisa / 100L
+        val remPaisa = absPaisa % 100L
+        val groupedTaka = formatSouthAsianGrouping(taka)
+        val paisaStr = remPaisa.toString().padStart(2, '0')
+        val prefix = when {
+            isNegative -> "-৳"
+            showSign && paisa > 0L -> "+৳"
+            else -> "৳"
+        }
+        val full = "$prefix$groupedTaka.$paisaStr"
+        return if (useBengaliDigits) toBengaliDigits(full) else full
+    }
+
     fun maskOrFormatBdt(
         paisa: Long,
         masked: Boolean,
@@ -103,10 +123,28 @@ object MoneyUtils {
         return toBengaliDigits(sdf.format(Date(millis)))
     }
 
+    fun formatDateDmy(millis: Long, useBengaliDigits: Boolean = true): String {
+        if (millis <= 0L) return "-"
+        val sdf = SimpleDateFormat("dd-MM-yyyy", Locale.ENGLISH)
+        val formatted = sdf.format(Date(millis))
+        return if (useBengaliDigits) toBengaliDigits(formatted) else formatted
+    }
+
     fun formatDateTimeBn(millis: Long): String {
         if (millis <= 0L) return "-"
         val sdf = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH)
         return toBengaliDigits(sdf.format(Date(millis)))
+    }
+
+    fun methodLabelBn(category: String): String = when (category.uppercase(Locale.ENGLISH)) {
+        "BKASH" -> "বিকাশ"
+        "NAGAD" -> "নগদ"
+        "UPAY" -> "উপায়"
+        "ROCKET" -> "রকেট"
+        "BANK" -> "ব্যাংক"
+        "RECHARGE" -> "রিচার্জ"
+        "CASH" -> "ক্যাশ"
+        else -> category.ifBlank { "-" }
     }
 
     fun startOfTodayMillis(nowMillis: Long = System.currentTimeMillis()): Long {
@@ -268,10 +306,10 @@ object AccountingEngine {
         val todayNet = todayCommIncome - todayPartnerCommExpense - todayShopExpense
 
         val totalLoanReceivable = loans
-            .filter { it.direction == "RECEIVABLE" && it.status != "PAID" }
+            .filter { it.direction == "RECEIVABLE" && it.status != "PAID" && it.status != "CANCELLED" }
             .sumOf { it.totalRemainingPaisa }
         val totalLoanPayable = loans
-            .filter { it.direction == "PAYABLE" && it.status != "PAID" }
+            .filter { it.direction == "PAYABLE" && it.status != "PAID" && it.status != "CANCELLED" }
             .sumOf { it.totalRemainingPaisa }
 
         return DashboardSummary(
