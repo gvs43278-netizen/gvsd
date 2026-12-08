@@ -198,10 +198,7 @@ object MoneyUtils {
 object AccountingEngine {
 
     /**
-     * Computes Partner commission expense in paisa.
-     * Automatic ৳5/1000 partner charge has been removed: sending or receiving money with
-     * standard partners adds ৳0 commission unless the partner is explicitly customizable
-     * and the owner sets a custom rate/override.
+     * Sending money to any partner via any account records ONLY the principal amount sent (0 commission).
      */
     fun calculatePartnerCommissionExpense(
         partner: Partner,
@@ -210,13 +207,96 @@ object AccountingEngine {
         isSendingToPartner: Boolean,
         manualOverridePaisa: Long? = null
     ): Long {
-        if (!isSendingToPartner || amountPaisa <= 0L) return 0L
-        if (!partner.canCustomizeCommission) return 0L
+        if (isSendingToPartner || amountPaisa <= 0L) return 0L
         if (manualOverridePaisa != null) {
             return manualOverridePaisa.coerceAtLeast(0L)
         }
-        if (partner.commissionPerThousandPaisa <= 0L) return 0L
-        return (amountPaisa * partner.commissionPerThousandPaisa) / 100_000L
+        val ratePerThousandPaisa = if (partner.canCustomizeCommission && partner.commissionPerThousandPaisa > 0L) {
+            partner.commissionPerThousandPaisa
+        } else {
+            500L
+        }
+        return calculatePartnerClearingCommission(amountPaisa, ratePerThousandPaisa)
+    }
+
+    /**
+     * Single-mode commission calculated strictly on the amount the partner is clearing/repaying.
+     * Default rate is 5 BDT (500 paisa) per 1,000 BDT (100,000 paisa), editable as needed.
+     */
+    fun calculatePartnerClearingCommission(
+        clearingAmountPaisa: Long,
+        ratePerThousandPaisa: Long = 500L
+    ): Long {
+        if (clearingAmountPaisa <= 0L || ratePerThousandPaisa <= 0L) return 0L
+        return (clearingAmountPaisa * ratePerThousandPaisa) / 100_000L
+    }
+
+    /**
+     * Computes single-mode Partner cycle totals:
+     * - Send-money entries record ONLY principal sent (0 commission).
+     * - Clearing/repayment entries record single-mode commission without altering principal balance.
+     * - netBalancePaisa = totalGivenPaisa - totalReceivedPaisa (strictly principal).
+     */
+    fun computePartnerCycleMetrics(
+        partner: Partner,
+        transactions: List<LedgerTransaction>,
+        accounts: List<Account> = emptyList()
+    ): PartnerCycleMetrics {
+        val activePartnerTxs = transactions.filter {
+            !it.reversed &&
+                it.type != TxType.REVERSAL &&
+                it.partnerId == partner.id &&
+                (it.type == TxType.PARTNER_SEND || it.type == TxType.PARTNER_RECEIVE)
+        }
+
+        if (activePartnerTxs.isEmpty()) {
+            val given = partner.totalSentPaisa
+            val received = partner.totalReceivedPaisa
+            val recordedComm = partner.totalCommissionExpensePaisa.coerceAtLeast(0L)
+            val defaultComm = calculatePartnerClearingCommission(received)
+            val effectiveComm = if (recordedComm > 0L) recordedComm else defaultComm
+            val net = if (given != 0L || received != 0L) given - received else partner.balancePaisa
+            return PartnerCycleMetrics(
+                totalGivenPaisa = given,
+                totalReceivedPaisa = received,
+                recordedCommissionPaisa = recordedComm,
+                defaultClearCommissionPaisa = defaultComm,
+                partnerCommissionPaisa = effectiveComm,
+                netBalancePaisa = net,
+                unsettledBalancePaisa = abs(net)
+            )
+        }
+
+        var totalGiven = 0L
+        var totalReceived = 0L
+        var recordedCommission = 0L
+
+        for (tx in activePartnerTxs) {
+            when (tx.type) {
+                TxType.PARTNER_SEND -> {
+                    totalGiven += tx.payAmountPaisa.coerceAtLeast(0L)
+                }
+                TxType.PARTNER_RECEIVE -> {
+                    totalReceived += tx.receiveAmountPaisa.coerceAtLeast(0L)
+                    recordedCommission += tx.commissionExpensePaisa.coerceAtLeast(0L)
+                }
+            }
+        }
+
+        val defaultComm = calculatePartnerClearingCommission(totalReceived)
+        val effectiveComm = if (recordedCommission > 0L) recordedCommission else defaultComm
+        val netBalance = totalGiven - totalReceived
+        val unsettledBalance = abs(netBalance)
+
+        return PartnerCycleMetrics(
+            totalGivenPaisa = totalGiven,
+            totalReceivedPaisa = totalReceived,
+            recordedCommissionPaisa = recordedCommission,
+            defaultClearCommissionPaisa = defaultComm,
+            partnerCommissionPaisa = effectiveComm,
+            netBalancePaisa = netBalance,
+            unsettledBalancePaisa = unsettledBalance
+        )
     }
 
     /**

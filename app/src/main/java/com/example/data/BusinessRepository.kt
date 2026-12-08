@@ -13,6 +13,7 @@ import com.example.domain.LoanRecord
 import com.example.domain.LoanRepayment
 import com.example.domain.OwnerConfig
 import com.example.domain.Partner
+import com.example.domain.PartnerSettlementSnapshot
 import com.example.domain.PendingTransaction
 import com.example.domain.SafetyBackupRecord
 import com.example.domain.TxDraft
@@ -206,6 +207,7 @@ class BusinessRepository(
                     "totalSentPaisa" to 0L,
                     "totalReceivedPaisa" to 0L,
                     "totalCommissionExpensePaisa" to 0L,
+                    "balancePaisa" to 0L,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -431,20 +433,24 @@ class BusinessRepository(
                     val commExp = partnerSnap.getLong("totalCommissionExpensePaisa") ?: 0L
                     when (draft.type) {
                         TxType.PARTNER_SEND -> {
+                            val nextSent = sent + draft.payAmountPaisa
                             transaction.update(
                                 partnerRef,
                                 mapOf(
-                                    "totalSentPaisa" to (sent + draft.payAmountPaisa),
-                                    "totalCommissionExpensePaisa" to (commExp + draft.commissionExpensePaisa),
+                                    "totalSentPaisa" to nextSent,
+                                    "balancePaisa" to (nextSent - received),
                                     "updatedAt" to FieldValue.serverTimestamp()
                                 )
                             )
                         }
                         TxType.PARTNER_RECEIVE -> {
+                            val nextReceived = received + draft.receiveAmountPaisa
                             transaction.update(
                                 partnerRef,
                                 mapOf(
-                                    "totalReceivedPaisa" to (received + draft.receiveAmountPaisa),
+                                    "totalReceivedPaisa" to nextReceived,
+                                    "totalCommissionExpensePaisa" to (commExp + draft.commissionExpensePaisa),
+                                    "balancePaisa" to (sent - nextReceived),
                                     "updatedAt" to FieldValue.serverTimestamp()
                                 )
                             )
@@ -645,21 +651,29 @@ class BusinessRepository(
                     val received = partnerSnap.getLong("totalReceivedPaisa") ?: 0L
                     val commExp = partnerSnap.getLong("totalCommissionExpensePaisa") ?: 0L
                     when (pending.type) {
-                        TxType.PARTNER_SEND -> transaction.update(
-                            partnerRef,
-                            mapOf(
-                                "totalSentPaisa" to (sent + pending.payAmountPaisa),
-                                "totalCommissionExpensePaisa" to (commExp + pending.commissionExpensePaisa),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        TxType.PARTNER_SEND -> {
+                            val nextSent = sent + pending.payAmountPaisa
+                            transaction.update(
+                                partnerRef,
+                                mapOf(
+                                    "totalSentPaisa" to nextSent,
+                                    "balancePaisa" to (nextSent - received),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        )
-                        TxType.PARTNER_RECEIVE -> transaction.update(
-                            partnerRef,
-                            mapOf(
-                                "totalReceivedPaisa" to (received + pending.receiveAmountPaisa),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        }
+                        TxType.PARTNER_RECEIVE -> {
+                            val nextReceived = received + pending.receiveAmountPaisa
+                            transaction.update(
+                                partnerRef,
+                                mapOf(
+                                    "totalReceivedPaisa" to nextReceived,
+                                    "totalCommissionExpensePaisa" to (commExp + pending.commissionExpensePaisa),
+                                    "balancePaisa" to (sent - nextReceived),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        )
+                        }
                     }
                 }
 
@@ -829,21 +843,30 @@ class BusinessRepository(
                     val received = partnerSnap.getLong("totalReceivedPaisa") ?: 0L
                     val commExp = partnerSnap.getLong("totalCommissionExpensePaisa") ?: 0L
                     when (tx.type) {
-                        TxType.PARTNER_SEND -> transaction.update(
-                            partnerRef,
-                            mapOf(
-                                "totalSentPaisa" to (sent - tx.payAmountPaisa).coerceAtLeast(0L),
-                                "totalCommissionExpensePaisa" to (commExp - tx.commissionExpensePaisa).coerceAtLeast(0L),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        TxType.PARTNER_SEND -> {
+                            val nextSent = (sent - tx.payAmountPaisa).coerceAtLeast(0L)
+                            transaction.update(
+                                partnerRef,
+                                mapOf(
+                                    "totalSentPaisa" to nextSent,
+                                    "totalCommissionExpensePaisa" to (commExp - tx.commissionExpensePaisa).coerceAtLeast(0L),
+                                    "balancePaisa" to (nextSent - received),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        )
-                        TxType.PARTNER_RECEIVE -> transaction.update(
-                            partnerRef,
-                            mapOf(
-                                "totalReceivedPaisa" to (received - tx.receiveAmountPaisa).coerceAtLeast(0L),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        }
+                        TxType.PARTNER_RECEIVE -> {
+                            val nextReceived = (received - tx.receiveAmountPaisa).coerceAtLeast(0L)
+                            transaction.update(
+                                partnerRef,
+                                mapOf(
+                                    "totalReceivedPaisa" to nextReceived,
+                                    "totalCommissionExpensePaisa" to (commExp - tx.commissionExpensePaisa).coerceAtLeast(0L),
+                                    "balancePaisa" to (sent - nextReceived),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        )
+                        }
                     }
                 }
 
@@ -1066,6 +1089,7 @@ class BusinessRepository(
                             st[2] -= oldTx.commissionExpensePaisa
                         } else if (oldTx.type == TxType.PARTNER_RECEIVE) {
                             st[1] -= oldTx.receiveAmountPaisa
+                            st[2] -= oldTx.commissionExpensePaisa
                         }
                     }
                 }
@@ -1076,6 +1100,7 @@ class BusinessRepository(
                             st[2] += newDraft.commissionExpensePaisa
                         } else if (newDraft.type == TxType.PARTNER_RECEIVE) {
                             st[1] += newDraft.receiveAmountPaisa
+                            st[2] += newDraft.commissionExpensePaisa
                         }
                     }
                 }
@@ -1092,12 +1117,15 @@ class BusinessRepository(
                 }
 
                 partnerStats.forEach { (id, st) ->
+                    val nextSent = st[0].coerceAtLeast(0L)
+                    val nextReceived = st[1].coerceAtLeast(0L)
                     transaction.update(
                         db.collection("partners").document(id),
                         mapOf(
-                            "totalSentPaisa" to st[0].coerceAtLeast(0L),
-                            "totalReceivedPaisa" to st[1].coerceAtLeast(0L),
+                            "totalSentPaisa" to nextSent,
+                            "totalReceivedPaisa" to nextReceived,
                             "totalCommissionExpensePaisa" to st[2].coerceAtLeast(0L),
+                            "balancePaisa" to (nextSent - nextReceived),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
@@ -1616,6 +1644,97 @@ class BusinessRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Clears all transactions for a partner, resets totals, balances, and commissions to 0,
+     * and records the single-mode settlement commission cleanly without affecting principal balances.
+     */
+    suspend fun clearAndResetPartnerAccount(
+        partner: Partner,
+        snapshot: PartnerSettlementSnapshot
+    ): Result<PartnerSettlementSnapshot> {
+        val path = "partners/${partner.id}"
+        return try {
+            val uid = requireUserId()
+            val email = requireUserEmail()
+
+            val oldDocs = db.collection("transactions")
+                .whereEqualTo("partnerId", partner.id)
+                .get()
+                .await()
+                .documents
+
+            // Delete excess docs in chunks of 400 if history exceeds single batch limit
+            val preDeleteDocs = if (oldDocs.size > 450) oldDocs.dropLast(400) else emptyList()
+            val finalDeleteDocs = if (oldDocs.size > 450) oldDocs.takeLast(400) else oldDocs
+
+            preDeleteDocs.chunked(400).forEach { chunk ->
+                val chunkBatch = db.batch()
+                chunk.forEach { doc -> chunkBatch.delete(doc.reference) }
+                chunkBatch.commit().await()
+            }
+
+            val batch = db.batch()
+            finalDeleteDocs.forEach { doc -> batch.delete(doc.reference) }
+
+            batch.update(
+                db.collection("partners").document(partner.id),
+                mapOf(
+                    "totalSentPaisa" to 0L,
+                    "totalReceivedPaisa" to 0L,
+                    "totalCommissionExpensePaisa" to 0L,
+                    "balancePaisa" to 0L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            if (snapshot.metrics.partnerCommissionPaisa > 0L) {
+                val commTxId = "tx_pcomm_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+                val commKey = "pcomm_${partner.id}_${snapshot.settledAtMillis}"
+                val commDraft = TxDraft(
+                    type = TxType.CUSTOMER_TX,
+                    subType = "PARTNER_SETTLEMENT_COMMISSION",
+                    title = "পার্টনার নিষ্পত্তি কমিশন - ${partner.name}",
+                    partyName = partner.name,
+                    receiveAccountId = "",
+                    receiveAmountPaisa = 0L,
+                    payAccountId = "",
+                    payAmountPaisa = 0L,
+                    commissionExpensePaisa = snapshot.metrics.partnerCommissionPaisa,
+                    commissionIncomePaisa = 0L,
+                    idempotencyKey = commKey,
+                    note = "নিষ্পত্তি রিসিপ্ট (${snapshot.receiptId}) • ক্লিয়ার্ড: ${snapshot.metrics.totalReceivedPaisa / 100.0} টাকা",
+                    businessDateMillis = snapshot.settledAtMillis,
+                    partnerId = ""
+                )
+                batch.set(
+                    db.collection("transactions").document(commTxId),
+                    buildTransactionMap(commDraft, commKey, uid, "Owner", uid)
+                )
+            }
+
+            val auditId = "aud_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            batch.set(
+                db.collection("audit_logs").document(auditId),
+                mapOf(
+                    "action" to "PARTNER_SETTLED_RESET",
+                    "actorUid" to uid,
+                    "actorEmail" to email,
+                    "targetId" to partner.id,
+                    "summary" to "${partner.name} হিসাব ক্লিয়ার ও রিসেট (${snapshot.receiptId}): ক্লিয়ার্ড ${snapshot.metrics.totalReceivedPaisa / 100.0}৳, কমিশন ${snapshot.metrics.partnerCommissionPaisa / 100.0}৳",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            batch.commit().await()
+            Result.success(snapshot)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }

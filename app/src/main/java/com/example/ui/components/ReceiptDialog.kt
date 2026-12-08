@@ -55,7 +55,10 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.AppLockGuard
 import com.example.data.ReportExporter
 import com.example.data.TransactionReceiptData
+import com.example.domain.Account
 import com.example.domain.MoneyUtils
+import com.example.domain.PartnerSettlementSnapshot
+import com.example.domain.TxType
 
 @Composable
 fun TransactionReceiptDialog(
@@ -433,5 +436,294 @@ private fun ReceiptCircularStamp(
             ),
             maxLines = 1
         )
+    }
+}
+
+@Composable
+fun PartnerSettlementReceiptDialog(
+    snapshot: PartnerSettlementSnapshot,
+    accountMap: Map<String, Account>,
+    onDismiss: () -> Unit,
+    onNotify: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val m = snapshot.metrics
+    val netDirectionLabel = when {
+        m.netBalancePaisa > 0L -> "পার্টনারের কাছে পাওনা"
+        m.netBalancePaisa < 0L -> "পার্টনারকে দেনা"
+        else -> "হিসাব সমান"
+    }
+
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    ReportExporter.writePartnerSettlementPdf(snapshot, accountMap, out)
+                }
+                onNotify("নিষ্পত্তি রিসিপ্ট PDF সফলভাবে সংরক্ষণ হয়েছে।")
+            } catch (e: Exception) {
+                onNotify("PDF সংরক্ষণ করা যায়নি: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 20.dp)
+                .testTag("partner_settlement_receipt_dialog"),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "হিসাব নিষ্পত্তি রিসিপ্ট",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("settlement_receipt_close_btn")
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "বন্ধ করুন")
+                    }
+                }
+
+                // White Paper Settlement Receipt Card
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                    shadowElevation = 2.dp
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF0F172A)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "BMP",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "Business Manager Pro",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF0F172A)
+                                    )
+                                    Text(
+                                        text = "নং: ${snapshot.receiptId}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF64748B),
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                            PaymentMethodBadge(category = "BKASH", label = "নিষ্পত্তি")
+                        }
+
+                        Text(
+                            text = "SETTLEMENT RECEIPT",
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 2.sp
+                            ),
+                            color = Color(0xFF0F172A)
+                        )
+
+                        ReceiptDashedDivider()
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ReceiptRow("পার্টনার", snapshot.partnerName)
+                            ReceiptRow("নিষ্পত্তির সময়", MoneyUtils.formatDateTimeBn(snapshot.settledAtMillis))
+                            ReceiptRow("মোট ক্লিয়ার্ড লেনদেন", "${MoneyUtils.toBengaliDigits(snapshot.transactions.size.toString())}টি")
+                        }
+
+                        ReceiptDashedDivider()
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ReceiptRow("মোট টাকা দিলাম (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalGivenPaisa))
+                            ReceiptRow("মোট গ্রহণ / নিষ্পত্তি (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalReceivedPaisa))
+                            ReceiptRow("একক পার্টনার কমিশন (৫৳/১০০০৳)", MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa))
+                            ReceiptRow(
+                                "নিষ্পত্তি পূর্ব আসল ব্যালেন্স",
+                                "${MoneyUtils.formatBdtFixedDecimals(m.unsettledBalancePaisa)} ($netDirectionLabel)"
+                            )
+                        }
+
+                        ReceiptDashedDivider()
+
+                        Text(
+                            text = "ক্লিয়ারকৃত লেনদেনের তালিকা",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF0F172A)
+                        )
+
+                        if (snapshot.transactions.isEmpty()) {
+                            Text(
+                                text = "কোনো পুরোনো লেনদেন ছিল না।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF64748B)
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                snapshot.transactions.forEachIndexed { idx, tx ->
+                                    val isOut = tx.type == TxType.PARTNER_SEND
+                                    val isOpening = tx.subType == "OPENING_BALANCE"
+                                    val accId = if (isOut) tx.payAccountId else tx.receiveAccountId
+                                    val methodLabel = if (isOpening) "পূর্বের জের" else MoneyUtils.methodLabelBn(accountMap[accId]?.category ?: "CASH")
+                                    val amt = if (isOut) tx.payAmountPaisa else tx.receiveAmountPaisa
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                if (idx % 2 == 0) Color(0xFFF8FAFC) else Color.White,
+                                                RoundedCornerShape(6.dp)
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${MoneyUtils.formatDateDmy(tx.businessDateMillis)} • $methodLabel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF475569)
+                                            )
+                                            Text(
+                                                text = if (isOpening) "পূর্বের জের" else if (isOut) "টাকা দিলাম" else "গ্রহণ করলাম",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF0F172A),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = MoneyUtils.formatBdtFixedDecimals(amt),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isOut) Color(0xFFB91C1C) else Color(0xFF047857)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        ReceiptDashedDivider()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "পার্টনার হিসাব ক্লিয়ার ও রিসেট সম্পন্ন (ব্যালেন্স ও কমিশন ৳০ করা হয়েছে)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF475569),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "ইলেকট্রনিক নিষ্পত্তি রিসিপ্ট • Business Manager Pro",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            ReceiptCircularStamp(text = "SETTLED", isCancelled = false)
+                        }
+                    }
+                }
+
+                // Export Actions: PDF সেভ & শেয়ার PDF (+ Print)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            AppLockGuard.suppressNextLock()
+                            savePdfLauncher.launch("settlement_${snapshot.partnerId}_${snapshot.receiptId}.pdf")
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settlement_save_pdf_btn"),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF065F46))
+                    ) {
+                        Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("PDF সেভ")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            ReportExporter.sharePartnerSettlementPdf(context, snapshot, accountMap)
+                                .onFailure { onNotify("PDF শেয়ার করা যায়নি: ${it.localizedMessage}") }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settlement_share_pdf_btn")
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("শেয়ার PDF")
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { ReportExporter.printPartnerSettlement(context, snapshot, accountMap) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settlement_print_btn")
+                ) {
+                    Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("প্রিন্ট নিষ্পত্তি রিসিপ্ট")
+                }
+            }
+        }
     }
 }

@@ -109,7 +109,7 @@ class BusinessAccountingTest {
         val bKashAcc = BusinessConstants.DEFAULT_ACCOUNTS.first { it.id == BusinessConstants.ACC_BKASH_1 }
         val cashAcc = BusinessConstants.DEFAULT_ACCOUNTS.first { it.id == BusinessConstants.ACC_CASH }
 
-        // Sending via bKash or Cash to standard partners adds ৳0 automatic charge
+        // Sending via bKash or Cash to ANY partner adds ৳0 commission
         assertEquals(
             0L,
             AccountingEngine.calculatePartnerCommissionExpense(samad, bKashAcc, 1_000_000L, isSendingToPartner = true)
@@ -118,7 +118,6 @@ class BusinessAccountingTest {
             0L,
             AccountingEngine.calculatePartnerCommissionExpense(jahir, bKashAcc, 1_000_000L, isSendingToPartner = true)
         )
-        // Even if legacy Firestore document still stored 500L/bKashOnlyCommission, automatic charge stays ৳0
         val legacySamad = samad.copy(commissionPerThousandPaisa = 500L, bKashOnlyCommission = true, canCustomizeCommission = false)
         assertEquals(
             0L,
@@ -128,15 +127,23 @@ class BusinessAccountingTest {
             0L,
             AccountingEngine.calculatePartnerCommissionExpense(samad, cashAcc, 1_000_000L, isSendingToPartner = true)
         )
-        // Ariful default ৳0, customizable when owner configures rate
         assertEquals(
             0L,
             AccountingEngine.calculatePartnerCommissionExpense(ariful, bKashAcc, 1_000_000L, isSendingToPartner = true)
         )
         val arifulCustom = ariful.copy(commissionPerThousandPaisa = 300L)
         assertEquals(
-            3_000L,
+            0L,
             AccountingEngine.calculatePartnerCommissionExpense(arifulCustom, cashAcc, 1_000_000L, isSendingToPartner = true)
+        )
+        // Clearing/repaying (isSendingToPartner = false) calculates default 5/1000 or custom rate
+        assertEquals(
+            5_000L,
+            AccountingEngine.calculatePartnerCommissionExpense(samad, cashAcc, 1_000_000L, isSendingToPartner = false)
+        )
+        assertEquals(
+            3_000L,
+            AccountingEngine.calculatePartnerCommissionExpense(arifulCustom, cashAcc, 1_000_000L, isSendingToPartner = false)
         )
     }
 
@@ -389,5 +396,96 @@ class BusinessAccountingTest {
         assertEquals("৳২,০০০.০০", repReceipt.amountFormatted)
         assertEquals("PAID", repReceipt.stampText)
         assertTrue(repReceipt.paymentMethodLabel.contains("Nagad"))
+
+        val openingTx = LedgerTransaction(
+            id = "open_1",
+            type = TxType.PARTNER_SEND,
+            subType = "OPENING_BALANCE",
+            title = "পূর্বের জের (ক্যারি-ফরওয়ার্ড): Samad Bhai",
+            partyName = "Samad Bhai",
+            payAccountId = "",
+            payAmountPaisa = 9_573_000L,
+            partnerId = BusinessConstants.PARTNER_SAMAD,
+            businessDateMillis = now
+        )
+        val openingReceipt = ReportExporter.buildReceiptFromTransaction(openingTx, accountMap)
+        assertEquals("Samad Bhai", openingReceipt.partyName)
+        assertEquals("৳৯৫,৭৩০.০০", openingReceipt.amountFormatted)
+        assertTrue(openingReceipt.paymentMethodLabel.contains("পূর্বের জের"))
+
+        val settleCommTx = LedgerTransaction(
+            id = "comm_settle_1",
+            type = TxType.CUSTOMER_TX,
+            subType = "PARTNER_SETTLEMENT_COMMISSION",
+            title = "পার্টনার নিষ্পত্তি কমিশন - Samad Bhai",
+            partyName = "Samad Bhai",
+            commissionExpensePaisa = 50_000L,
+            businessDateMillis = now
+        )
+        val commReceipt = ReportExporter.buildReceiptFromTransaction(settleCommTx, accountMap)
+        assertEquals("৳৫০০.০০", commReceipt.amountFormatted)
+        assertEquals("পার্টনার", commReceipt.partyLabel)
+    }
+
+    @Test
+    fun `single mode clearing commission calculates 5 per 1000 on cleared amount without affecting principal balance`() {
+        val accounts = BusinessConstants.DEFAULT_ACCOUNTS
+        val samad = BusinessConstants.DEFAULT_PARTNERS.first { it.id == BusinessConstants.PARTNER_SAMAD }
+        val now = 1_700_000_000_000L
+
+        // Default clearing calculation: 5 BDT per 1,000 BDT
+        assertEquals(50_000L, AccountingEngine.calculatePartnerClearingCommission(10_000_000L))
+        assertEquals(47_865L, AccountingEngine.calculatePartnerClearingCommission(9_573_000L))
+
+        // Send 195,730 BDT (0 commission) and partner clears 100,000 BDT with 500 BDT single commission
+        val cycleTxs = listOf(
+            LedgerTransaction(
+                id = "c1_send",
+                type = TxType.PARTNER_SEND,
+                partnerId = samad.id,
+                payAccountId = BusinessConstants.ACC_BKASH_1,
+                payAmountPaisa = 19_573_000L,
+                commissionExpensePaisa = 0L,
+                businessDateMillis = now
+            ),
+            LedgerTransaction(
+                id = "c1_recv",
+                type = TxType.PARTNER_RECEIVE,
+                partnerId = samad.id,
+                receiveAccountId = BusinessConstants.ACC_CASH,
+                receiveAmountPaisa = 10_000_000L,
+                commissionExpensePaisa = 50_000L, // 500 BDT
+                businessDateMillis = now + 1000L
+            )
+        )
+        val m1 = AccountingEngine.computePartnerCycleMetrics(samad, cycleTxs, accounts)
+        assertEquals(19_573_000L, m1.totalGivenPaisa)
+        assertEquals(10_000_000L, m1.totalReceivedPaisa)
+        assertEquals(50_000L, m1.recordedCommissionPaisa)
+        assertEquals(50_000L, m1.partnerCommissionPaisa)
+        // Principal balance stays strictly 195,730 - 100,000 = 95,730 BDT (unaffected by 500 BDT commission)
+        assertEquals(9_573_000L, m1.netBalancePaisa)
+        assertEquals(9_573_000L, m1.unsettledBalancePaisa)
+
+        // Edited commission on clearing (e.g., 350 BDT instead of 500 BDT)
+        val editedTxs = listOf(
+            cycleTxs[0],
+            cycleTxs[1].copy(commissionExpensePaisa = 35_000L)
+        )
+        val mEdited = AccountingEngine.computePartnerCycleMetrics(samad, editedTxs, accounts)
+        assertEquals(35_000L, mEdited.recordedCommissionPaisa)
+        assertEquals(35_000L, mEdited.partnerCommissionPaisa)
+        assertEquals(9_573_000L, mEdited.netBalancePaisa)
+
+        // When no commission was recorded during receive, defaultClearCommissionPaisa computes 5/1000 of cleared amount
+        val legacyRecvTxs = listOf(
+            cycleTxs[0],
+            cycleTxs[1].copy(commissionExpensePaisa = 0L)
+        )
+        val mLegacy = AccountingEngine.computePartnerCycleMetrics(samad, legacyRecvTxs, accounts)
+        assertEquals(0L, mLegacy.recordedCommissionPaisa)
+        assertEquals(50_000L, mLegacy.defaultClearCommissionPaisa)
+        assertEquals(50_000L, mLegacy.partnerCommissionPaisa)
+        assertEquals(9_573_000L, mLegacy.netBalancePaisa)
     }
 }

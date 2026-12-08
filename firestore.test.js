@@ -460,3 +460,152 @@ test("Owner can Safe Edit and Cancel a Loan, and CANCELLED loans become immutabl
     })
   );
 });
+
+test("Partner Clear & Reset: Owner can delete partner transactions and update balancePaisa, non-partner tx stays immutable", async () => {
+  await seedVerifiedOwnerAndAccounts();
+  const db = ownerDb();
+  const emp = empDb();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    db.collection("partners").doc("samad_bhai").set({
+      name: "Samad Bhai",
+      commissionPerThousandPaisa: 0,
+      bKashOnlyCommission: false,
+      canCustomizeCommission: false,
+      totalSentPaisa: 1000000,
+      totalReceivedPaisa: 400000,
+      totalCommissionExpensePaisa: 0,
+      balancePaisa: 600000,
+      updatedAt: now,
+    })
+  );
+
+  // Partner tx
+  await assertSucceeds(
+    db.collection("transactions").doc("tx_partner_1").set({
+      type: "PARTNER_SEND",
+      subType: "",
+      title: "পার্টনার প্রেরণ: Samad Bhai",
+      partyName: "Samad Bhai",
+      phone: "",
+      receiveAccountId: "",
+      receiveAmountPaisa: 0,
+      payAccountId: "bkash_1",
+      payAmountPaisa: 1000000,
+      commissionIncomePaisa: 0,
+      commissionExpensePaisa: 0,
+      expenseAmountPaisa: 0,
+      interestIncomePaisa: 0,
+      interestExpensePaisa: 0,
+      capitalDeltaPaisa: 0,
+      externalTxId: "",
+      idempotencyKey: "req_p1",
+      note: "",
+      businessDateMillis: Date.now() - 2000,
+      partnerId: "samad_bhai",
+      loanId: "",
+      operatorName: "",
+      submittedByUid: OWNER_UID,
+      submittedByName: "Owner",
+      approvedByUid: OWNER_UID,
+      reversed: false,
+      reversedByTxId: "",
+      reversalOfTxId: "",
+      reversalReason: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Non-partner tx
+  await assertSucceeds(
+    db.collection("transactions").doc("tx_general_1").set({
+      type: "BALANCE_ADD",
+      subType: "CAPITAL",
+      title: "Capital",
+      partyName: "",
+      phone: "",
+      receiveAccountId: "cash",
+      receiveAmountPaisa: 500000,
+      payAccountId: "",
+      payAmountPaisa: 0,
+      commissionIncomePaisa: 0,
+      commissionExpensePaisa: 0,
+      expenseAmountPaisa: 0,
+      interestIncomePaisa: 0,
+      interestExpensePaisa: 0,
+      capitalDeltaPaisa: 500000,
+      externalTxId: "",
+      idempotencyKey: "req_g1",
+      note: "",
+      businessDateMillis: Date.now() - 2000,
+      partnerId: "",
+      loanId: "",
+      operatorName: "",
+      submittedByUid: OWNER_UID,
+      submittedByName: "Owner",
+      approvedByUid: OWNER_UID,
+      reversed: false,
+      reversedByTxId: "",
+      reversalOfTxId: "",
+      reversalReason: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Employee & Stranger cannot delete partner transactions
+  await assertFails(emp.collection("transactions").doc("tx_partner_1").delete());
+  await assertFails(strangerDb().collection("transactions").doc("tx_partner_1").delete());
+
+  // Owner CANNOT delete non-partner transaction
+  await assertFails(db.collection("transactions").doc("tx_general_1").delete());
+
+  // Owner CAN delete partner transaction and update balancePaisa + insert OPENING_BALANCE
+  await assertSucceeds(db.collection("transactions").doc("tx_partner_1").delete());
+  await assertSucceeds(
+    db.collection("partners").doc("samad_bhai").update({
+      totalSentPaisa: 600000,
+      totalReceivedPaisa: 0,
+      totalCommissionExpensePaisa: 0,
+      balancePaisa: 600000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    db.collection("transactions").doc("tx_opening_1").set({
+      type: "PARTNER_SEND",
+      subType: "OPENING_BALANCE",
+      title: "পূর্বের জের (Opening Balance) - Samad Bhai",
+      partyName: "Samad Bhai",
+      phone: "",
+      receiveAccountId: "",
+      receiveAmountPaisa: 0,
+      payAccountId: "",
+      payAmountPaisa: 600000,
+      commissionIncomePaisa: 0,
+      commissionExpensePaisa: 0,
+      expenseAmountPaisa: 0,
+      interestIncomePaisa: 0,
+      interestExpensePaisa: 0,
+      capitalDeltaPaisa: 0,
+      externalTxId: "",
+      idempotencyKey: "req_open_1",
+      note: "ক্যারি-ফরওয়ার্ড",
+      businessDateMillis: Date.now() - 500,
+      partnerId: "samad_bhai",
+      loanId: "",
+      operatorName: "",
+      submittedByUid: OWNER_UID,
+      submittedByName: "Owner",
+      approvedByUid: OWNER_UID,
+      reversed: false,
+      reversedByTxId: "",
+      reversalOfTxId: "",
+      reversalReason: "",
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});

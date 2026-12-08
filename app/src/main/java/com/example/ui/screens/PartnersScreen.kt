@@ -285,32 +285,31 @@ fun PartnerTransactionDialog(
     var amountText by remember(editingTx?.id) {
         mutableStateOf(if (initialAmountPaisa > 0L) partnerPaisaToInputString(initialAmountPaisa) else "")
     }
-    var manualCommText by remember(editingTx?.id) {
+    var sendMode by remember(editingTx?.id) { mutableStateOf(initialSendMode) }
+    var clearingCommText by remember(editingTx?.id) {
         mutableStateOf(
-            if (editingTx != null && editingTx.commissionExpensePaisa > 0L) {
+            if (editingTx != null && editingTx.type == TxType.PARTNER_RECEIVE && editingTx.commissionExpensePaisa > 0L) {
                 partnerPaisaToInputString(editingTx.commissionExpensePaisa)
+            } else if (!initialSendMode && initialAmountPaisa > 0L) {
+                partnerPaisaToInputString(AccountingEngine.calculatePartnerClearingCommission(initialAmountPaisa))
             } else ""
         )
+    }
+    var commManuallyEdited by remember(editingTx?.id) {
+        mutableStateOf(editingTx != null && editingTx.type == TxType.PARTNER_RECEIVE)
     }
     var externalTxId by remember(editingTx?.id) { mutableStateOf(editingTx?.externalTxId ?: "") }
     var note by remember(editingTx?.id) { mutableStateOf(editingTx?.note ?: "") }
     var editReason by remember(editingTx?.id) { mutableStateOf("") }
     var dateMillis by remember(editingTx?.id) { mutableLongStateOf(editingTx?.businessDateMillis ?: System.currentTimeMillis()) }
-    var sendMode by remember(editingTx?.id) { mutableStateOf(initialSendMode) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    val selectedAccount = accounts.firstOrNull { it.id == selectedAccountId }
     val amountPaisa = MoneyUtils.parseBdtToPaisa(amountText) ?: 0L
-    val manualCommPaisa = if (manualCommText.isBlank()) null else MoneyUtils.parseBdtToPaisa(manualCommText)
-    val computedCommission = if (selectedAccount != null) {
-        AccountingEngine.calculatePartnerCommissionExpense(
-            partner = partner,
-            account = selectedAccount,
-            amountPaisa = amountPaisa,
-            isSendingToPartner = sendMode,
-            manualOverridePaisa = manualCommPaisa
-        )
-    } else 0L
+    val computedCommission = if (sendMode) {
+        0L
+    } else {
+        (MoneyUtils.parseBdtToPaisa(clearingCommText) ?: 0L).coerceAtLeast(0L)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -333,8 +332,14 @@ fun PartnerTransactionDialog(
                     )
                     FilterChip(
                         selected = !sendMode,
-                        onClick = { sendMode = false },
-                        label = { Text("গ্রহণ করলাম") }
+                        onClick = {
+                            sendMode = false
+                            if (!commManuallyEdited) {
+                                val defComm = AccountingEngine.calculatePartnerClearingCommission(amountPaisa)
+                                clearingCommText = if (defComm > 0L) partnerPaisaToInputString(defComm) else ""
+                            }
+                        },
+                        label = { Text("গ্রহণ / নিষ্পত্তি") }
                     )
                 }
                 AccountPickerField(
@@ -345,27 +350,51 @@ fun PartnerTransactionDialog(
                 )
                 BdtAmountField(
                     value = amountText,
-                    onValueChange = { amountText = it },
-                    label = "টাকার পরিমাণ",
+                    onValueChange = { nextText ->
+                        amountText = nextText
+                        if (!sendMode && !commManuallyEdited) {
+                            val nextPaisa = MoneyUtils.parseBdtToPaisa(nextText) ?: 0L
+                            val defComm = AccountingEngine.calculatePartnerClearingCommission(nextPaisa)
+                            clearingCommText = if (defComm > 0L) partnerPaisaToInputString(defComm) else ""
+                        }
+                    },
+                    label = if (sendMode) "প্রেরিত আসল টাকা" else "পরিশোধিত / নিষ্পত্তির পরিমাণ",
                     testTag = "partner_tx_amount"
                 )
-                if (sendMode && partner.canCustomizeCommission) {
-                    BdtAmountField(
-                        value = manualCommText,
-                        onValueChange = { manualCommText = it },
-                        label = "পার্টনারকে দেওয়া কমিশন (ঐচ্ছিক)"
+                if (!sendMode) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BdtAmountField(
+                            value = clearingCommText,
+                            onValueChange = { nextComm ->
+                                clearingCommText = nextComm
+                                commManuallyEdited = true
+                            },
+                            label = "কমিশন (ডিফল্ট ৫৳/১০০০৳)",
+                            testTag = "partner_tx_commission",
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                commManuallyEdited = false
+                                val defComm = AccountingEngine.calculatePartnerClearingCommission(amountPaisa)
+                                clearingCommText = if (defComm > 0L) partnerPaisaToInputString(defComm) else ""
+                            },
+                            modifier = Modifier.testTag("partner_tx_calc_comm_btn")
+                        ) {
+                            Text("৫৳/১০০০৳")
+                        }
+                    }
+                    Text(
+                        text = "আসল গ্রহণ: ${MoneyUtils.formatBdtFixedDecimals(amountPaisa)} • কমিশন: ${MoneyUtils.formatBdtFixedDecimals(computedCommission)} (আসল ব্যালেন্স অপরিবর্তিত)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
-                Text(
-                    text = if (computedCommission > 0L) {
-                        "পার্টনারকে দেওয়া কমিশন: ${MoneyUtils.formatBdt(computedCommission)}"
-                    } else {
-                        "চার্জ / কমিশন: ৳০ (স্বয়ংক্রিয় ৫ টাকা চার্জ নেই)"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (computedCommission > 0L) LossRed else ProfitGreen,
-                    fontWeight = FontWeight.SemiBold
-                )
                 DatePickerField(label = "তারিখ", dateMillis = dateMillis, onDateSelected = { dateMillis = it })
                 OutlinedTextField(
                     value = externalTxId,
@@ -409,7 +438,7 @@ fun PartnerTransactionDialog(
                         receiveAmountPaisa = if (!sendMode) amountPaisa else 0L,
                         payAccountId = if (sendMode) selectedAccountId else "",
                         payAmountPaisa = if (sendMode) amountPaisa else 0L,
-                        commissionExpensePaisa = computedCommission,
+                        commissionExpensePaisa = if (sendMode) 0L else computedCommission,
                         externalTxId = externalTxId.trim(),
                         idempotencyKey = UUID.randomUUID().toString(),
                         note = note.trim(),

@@ -585,6 +585,9 @@ fun AuthenticatedAppShell(
                                             onReverseTx = { tx, reason, done ->
                                                 viewModel.reverseTransaction(tx, reason, done)
                                             },
+                                            onClearAndResetPartner = { p, snap, onSaved ->
+                                                viewModel.clearAndResetPartnerAccount(p, snap, onSaved)
+                                            },
                                             onNotify = { msg ->
                                                 uiScope.launch { snackbarHostState.showSnackbar(msg) }
                                             }

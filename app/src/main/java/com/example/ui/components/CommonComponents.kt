@@ -142,6 +142,7 @@ fun paymentMethodBadgeColors(category: String, darkTheme: Boolean): Pair<Color, 
         "BANK" -> if (darkTheme) Color(0xFF172B4D) to Color(0xFF93C5FD) else Color(0xFFDBEAFE) to Color(0xFF1E40AF)
         "ROCKET" -> if (darkTheme) Color(0xFF2E1A4A) to Color(0xFFD8B4FE) else Color(0xFFF3E8FF) to Color(0xFF6B21A8)
         "RECHARGE" -> if (darkTheme) Color(0xFF0E3634) to Color(0xFF5EEAD4) else Color(0xFFCCFBF1) to Color(0xFF115E59)
+        "OPENING" -> if (darkTheme) Color(0xFF3F2B06) to Color(0xFFFCD34D) else Color(0xFFFEF3C7) to Color(0xFF92400E)
         else -> if (darkTheme) Color(0xFF1E293B) to Color(0xFFCBD5E1) else Color(0xFFF1F5F9) to Color(0xFF334155)
     }
 }
@@ -763,20 +764,34 @@ fun LedgerStatementView(
             }
         }
 
-        // 3. 3 Soft Pastel Summary Boxes
+        // 3. Soft Pastel Summary Boxes (2x2 Grid for 4 boxes, or 2+1 for 3 boxes)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (summaryBoxes.size >= 2) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PastelSummaryBox(summaryBoxes[0], isDark, Modifier.weight(1f))
-                        PastelSummaryBox(summaryBoxes[1], isDark, Modifier.weight(1f))
+                if (summaryBoxes.size >= 4) {
+                    summaryBoxes.take(4).chunked(2).forEach { rowBoxes ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PastelSummaryBox(rowBoxes[0], isDark, Modifier.weight(1f))
+                            if (rowBoxes.size > 1) {
+                                PastelSummaryBox(rowBoxes[1], isDark, Modifier.weight(1f))
+                            }
+                        }
                     }
-                }
-                if (summaryBoxes.size >= 3) {
-                    PastelSummaryBox(summaryBoxes[2], isDark, Modifier.fillMaxWidth())
+                } else {
+                    if (summaryBoxes.size >= 2) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PastelSummaryBox(summaryBoxes[0], isDark, Modifier.weight(1f))
+                            PastelSummaryBox(summaryBoxes[1], isDark, Modifier.weight(1f))
+                        }
+                    }
+                    if (summaryBoxes.size >= 3) {
+                        PastelSummaryBox(summaryBoxes[2], isDark, Modifier.fillMaxWidth())
+                    }
                 }
             }
         }

@@ -80,6 +80,7 @@ service cloud.firestore {
              data.totalSentPaisa is int && data.totalSentPaisa >= 0 &&
              data.totalReceivedPaisa is int && data.totalReceivedPaisa >= 0 &&
              data.totalCommissionExpensePaisa is int && data.totalCommissionExpensePaisa >= 0 &&
+             (!('balancePaisa' in data) || data.balancePaisa is int) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -256,13 +257,13 @@ service cloud.firestore {
       allow create: if isValidId(partnerId) &&
                        isOwner() &&
                        incoming().keys().hasAll(['name', 'commissionPerThousandPaisa', 'bKashOnlyCommission', 'canCustomizeCommission', 'totalSentPaisa', 'totalReceivedPaisa', 'totalCommissionExpensePaisa', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['name', 'commissionPerThousandPaisa', 'bKashOnlyCommission', 'canCustomizeCommission', 'totalSentPaisa', 'totalReceivedPaisa', 'totalCommissionExpensePaisa', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'commissionPerThousandPaisa', 'bKashOnlyCommission', 'canCustomizeCommission', 'totalSentPaisa', 'totalReceivedPaisa', 'totalCommissionExpensePaisa', 'balancePaisa', 'updatedAt']) &&
                        isValidPartner(incoming());
       allow update: if isValidId(partnerId) &&
                        isOwner() &&
                        isValidPartner(incoming()) &&
                        incoming().name == existing().name &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['commissionPerThousandPaisa', 'totalSentPaisa', 'totalReceivedPaisa', 'totalCommissionExpensePaisa', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['commissionPerThousandPaisa', 'totalSentPaisa', 'totalReceivedPaisa', 'totalCommissionExpensePaisa', 'balancePaisa', 'updatedAt']);
       allow delete: if false;
     }
 
@@ -303,7 +304,10 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().approvedByUid == existing().approvedByUid &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['reversed', 'reversedByTxId', 'reversalReason', 'updatedAt']);
-      allow delete: if false;
+      allow delete: if isValidId(txId) &&
+                       isOwner() &&
+                       existing().partnerId is string &&
+                       existing().partnerId.size() > 0;
     }
 
     match /pending_transactions/{pendingId} {

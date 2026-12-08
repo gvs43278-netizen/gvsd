@@ -182,11 +182,35 @@ data class Partner(
     val totalSentPaisa: Long = 0L,
     val totalReceivedPaisa: Long = 0L,
     val totalCommissionExpensePaisa: Long = 0L,
+    val balancePaisa: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val netBalancePaisa: Long
-        get() = totalSentPaisa - totalReceivedPaisa
+        get() = if (totalSentPaisa != 0L || totalReceivedPaisa != 0L) {
+            totalSentPaisa - totalReceivedPaisa
+        } else {
+            balancePaisa
+        }
 }
+
+data class PartnerCycleMetrics(
+    val totalGivenPaisa: Long = 0L,
+    val totalReceivedPaisa: Long = 0L,
+    val recordedCommissionPaisa: Long = 0L,
+    val defaultClearCommissionPaisa: Long = 0L,
+    val partnerCommissionPaisa: Long = 0L,
+    val netBalancePaisa: Long = 0L,
+    val unsettledBalancePaisa: Long = 0L
+)
+
+data class PartnerSettlementSnapshot(
+    val receiptId: String,
+    val partnerId: String,
+    val partnerName: String,
+    val settledAtMillis: Long,
+    val transactions: List<LedgerTransaction>,
+    val metrics: PartnerCycleMetrics
+)
 
 @Keep
 @IgnoreExtraProperties

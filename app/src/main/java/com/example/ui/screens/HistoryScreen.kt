@@ -382,11 +382,19 @@ fun HistoryScreen(
                                 )
 
                                 if (tx.receiveAmountPaisa > 0L) {
-                                    val accName = accountMap[tx.receiveAccountId]?.displayName ?: tx.receiveAccountId
+                                    val accName = if (tx.receiveAccountId.isBlank()) {
+                                        "পূর্বের জের (ক্যারি-ফরওয়ার্ড)"
+                                    } else {
+                                        accountMap[tx.receiveAccountId]?.displayName ?: tx.receiveAccountId
+                                    }
                                     Text("জমা (+): $accName → ${MoneyUtils.formatBdt(tx.receiveAmountPaisa)}", color = ProfitGreen, style = MaterialTheme.typography.bodyMedium)
                                 }
                                 if (tx.payAmountPaisa > 0L) {
-                                    val accName = accountMap[tx.payAccountId]?.displayName ?: tx.payAccountId
+                                    val accName = if (tx.payAccountId.isBlank()) {
+                                        "পূর্বের জের (ক্যারি-ফরওয়ার্ড)"
+                                    } else {
+                                        accountMap[tx.payAccountId]?.displayName ?: tx.payAccountId
+                                    }
                                     Text("প্রদান (-): $accName → ${MoneyUtils.formatBdt(tx.payAmountPaisa)}", color = LossRed, style = MaterialTheme.typography.bodyMedium)
                                 }
                                 if (tx.commissionIncomePaisa > 0L) {
@@ -417,7 +425,11 @@ fun HistoryScreen(
                                 }
 
                                 if (!tx.reversed && tx.type != TxType.REVERSAL) {
-                                    val canSafeEdit = tx.type != TxType.LOAN_DISBURSE && tx.type != TxType.LOAN_REPAYMENT
+                                    val canSafeEdit = tx.type != TxType.LOAN_DISBURSE &&
+                                        tx.type != TxType.LOAN_REPAYMENT &&
+                                        tx.subType != "OPENING_BALANCE" &&
+                                        tx.subType != "PARTNER_MATCHED_COMMISSION" &&
+                                        tx.subType != "PARTNER_SETTLEMENT_COMMISSION"
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)

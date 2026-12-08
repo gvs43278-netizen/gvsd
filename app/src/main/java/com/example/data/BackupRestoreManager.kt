@@ -65,6 +65,7 @@ object BackupRestoreManager {
                         put("totalSentPaisa", p.totalSentPaisa)
                         put("totalReceivedPaisa", p.totalReceivedPaisa)
                         put("totalCommissionExpensePaisa", p.totalCommissionExpensePaisa)
+                        put("balancePaisa", p.netBalancePaisa)
                     })
                 }
             })
@@ -198,7 +199,8 @@ object BackupRestoreManager {
                         canCustomizeCommission = obj.getBoolean("canCustomizeCommission"),
                         totalSentPaisa = obj.getLong("totalSentPaisa"),
                         totalReceivedPaisa = obj.getLong("totalReceivedPaisa"),
-                        totalCommissionExpensePaisa = obj.getLong("totalCommissionExpensePaisa")
+                        totalCommissionExpensePaisa = obj.getLong("totalCommissionExpensePaisa"),
+                        balancePaisa = obj.optLong("balancePaisa", obj.getLong("totalSentPaisa") - obj.getLong("totalReceivedPaisa"))
                     )
                 )
             }
@@ -368,6 +370,7 @@ object BackupRestoreManager {
                         "totalSentPaisa" to partner.totalSentPaisa,
                         "totalReceivedPaisa" to partner.totalReceivedPaisa,
                         "totalCommissionExpensePaisa" to partner.totalCommissionExpensePaisa,
+                        "balancePaisa" to partner.netBalancePaisa,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )

@@ -3,19 +3,26 @@ package com.example.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -28,7 +35,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -41,19 +50,23 @@ import com.example.data.LedgerStatementRow
 import com.example.data.OwnerProfileStorage
 import com.example.data.ReportExporter
 import com.example.domain.Account
+import com.example.domain.AccountingEngine
 import com.example.domain.LedgerTransaction
 import com.example.domain.MoneyUtils
 import com.example.domain.Partner
+import com.example.domain.PartnerSettlementSnapshot
 import com.example.domain.TxDraft
 import com.example.domain.TxType
+import com.example.ui.components.BdtAmountField
 import com.example.ui.components.LedgerStatementView
 import com.example.ui.components.LedgerSummaryBoxModel
 import com.example.ui.components.LedgerTableEntry
 import com.example.ui.components.LedgerTone
+import com.example.ui.components.PartnerSettlementReceiptDialog
 import com.example.ui.components.TransactionReceiptDialog
 import com.example.ui.theme.LossRed
+import com.example.ui.theme.ProfitGreen
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 @Composable
 fun PartnerLedgerScreen(
@@ -65,6 +78,7 @@ fun PartnerLedgerScreen(
     onSubmitTx: (TxDraft, () -> Unit) -> Unit,
     onEditTx: (LedgerTransaction, TxDraft, String, () -> Unit) -> Unit,
     onReverseTx: (LedgerTransaction, String, () -> Unit) -> Unit,
+    onClearAndResetPartner: (Partner, PartnerSettlementSnapshot, (PartnerSettlementSnapshot) -> Unit) -> Unit = { _, _, _ -> },
     onNotify: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -102,6 +116,8 @@ fun PartnerLedgerScreen(
     var editingTx by remember { mutableStateOf<LedgerTransaction?>(null) }
     var reversingTx by remember { mutableStateOf<LedgerTransaction?>(null) }
     var reverseReason by remember { mutableStateOf("") }
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
+    var settlementReceiptSnapshot by remember { mutableStateOf<PartnerSettlementSnapshot?>(null) }
 
     val partnerTxs = remember(transactions, partner.id) {
         transactions
@@ -113,34 +129,40 @@ fun PartnerLedgerScreen(
             .sortedByDescending { it.businessDateMillis }
     }
 
-    val totalSent = if (partnerTxs.isNotEmpty()) {
-        partnerTxs.filter { it.type == TxType.PARTNER_SEND }.sumOf { it.payAmountPaisa }
-    } else {
-        partner.totalSentPaisa
+    val metrics = remember(partner, partnerTxs, accounts) {
+        AccountingEngine.computePartnerCycleMetrics(
+            partner = partner,
+            transactions = partnerTxs,
+            accounts = accounts
+        )
     }
-    val totalReceived = if (partnerTxs.isNotEmpty()) {
-        partnerTxs.filter { it.type == TxType.PARTNER_RECEIVE }.sumOf { it.receiveAmountPaisa }
-    } else {
-        partner.totalReceivedPaisa
+
+    val netStatus = remember(metrics.netBalancePaisa) {
+        when {
+            metrics.netBalancePaisa > 0L -> "পার্টনারের কাছে পাওনা"
+            metrics.netBalancePaisa < 0L -> "পার্টনারকে দেনা"
+            else -> "হিসাব সমান"
+        }
     }
-    val totalCommission = if (partnerTxs.isNotEmpty()) {
-        partnerTxs.sumOf { it.commissionExpensePaisa }
-    } else {
-        partner.totalCommissionExpensePaisa
-    }
-    val netBalance = totalSent - totalReceived
 
     val allEntries = remember(partnerTxs, accountMap, isOwner) {
         partnerTxs.map { tx ->
             val isOutgoing = tx.type == TxType.PARTNER_SEND
+            val isOpening = tx.subType == "OPENING_BALANCE"
             val accId = if (isOutgoing) tx.payAccountId else tx.receiveAccountId
-            val accCategory = accountMap[accId]?.category ?: "CASH"
-            val methodLabel = MoneyUtils.methodLabelBn(accCategory)
+            val accCategory = if (isOpening) "OPENING" else (accountMap[accId]?.category ?: "CASH")
+            val methodLabel = if (isOpening) "পূর্বের জের" else MoneyUtils.methodLabelBn(accCategory)
+            val txTypeLabel = when {
+                isOpening && isOutgoing -> "পূর্বের জের (পাওনা)"
+                isOpening && !isOutgoing -> "পূর্বের জের (দেনা)"
+                isOutgoing -> "টাকা দিলাম"
+                else -> "গ্রহণ করলাম"
+            }
             val amount = if (isOutgoing) tx.payAmountPaisa else tx.receiveAmountPaisa
             val noteParts = buildList {
                 if (tx.note.isNotBlank()) add(tx.note)
-                if (tx.commissionExpensePaisa > 0L) {
-                    add("পার্টনারকে দেওয়া কমিশন: ${MoneyUtils.formatBdt(tx.commissionExpensePaisa)}")
+                if (!isOutgoing && tx.commissionExpensePaisa > 0L) {
+                    add("কমিশন: ${MoneyUtils.formatBdt(tx.commissionExpensePaisa)}")
                 }
                 if (tx.externalTxId.isNotBlank()) add("TrxID: ${tx.externalTxId}")
             }
@@ -149,7 +171,7 @@ fun PartnerLedgerScreen(
                 dateMillis = tx.businessDateMillis,
                 methodCategory = accCategory,
                 methodLabel = methodLabel,
-                txTypeLabel = if (isOutgoing) "টাকা দিলাম" else "গ্রহণ করলাম",
+                txTypeLabel = txTypeLabel,
                 isOutgoing = isOutgoing,
                 amountPaisa = amount,
                 note = noteParts.joinToString(" • "),
@@ -161,7 +183,9 @@ fun PartnerLedgerScreen(
     val methodOptions = remember(allEntries) {
         allEntries.map { it.methodLabel }.distinct()
     }
-    val typeOptions = remember { listOf("টাকা দিলাম", "গ্রহণ করলাম") }
+    val typeOptions = remember(allEntries) {
+        (listOf("টাকা দিলাম", "গ্রহণ করলাম") + allEntries.map { it.txTypeLabel }).distinct()
+    }
 
     val filteredEntries = remember(allEntries, selectedMethod, selectedType) {
         allEntries.filter { entry ->
@@ -170,40 +194,45 @@ fun PartnerLedgerScreen(
         }
     }
 
-    val summaryBoxes = remember(totalSent, totalReceived, netBalance) {
-        val netStatus = when {
-            netBalance > 0L -> "পার্টনারের কাছে পাওনা"
-            netBalance < 0L -> "পার্টনারকে দেনা"
-            else -> "হিসাব সমান"
+    val summaryBoxes = remember(metrics, netStatus) {
+        val commSubtitle = if (metrics.recordedCommissionPaisa > 0L) {
+            "রেকর্ডকৃত একক কমিশন"
+        } else {
+            "ডিফল্ট ৫৳/১০০০৳ হার"
         }
         listOf(
             LedgerSummaryBoxModel(
                 label = "মোট টাকা দিলাম",
-                amountText = MoneyUtils.formatBdtFixedDecimals(totalSent),
+                amountText = MoneyUtils.formatBdtFixedDecimals(metrics.totalGivenPaisa),
+                statusSubtitle = "পার্টনারকে প্রদত্ত আসল",
                 tone = LedgerTone.OUTGOING_CORAL
             ),
             LedgerSummaryBoxModel(
-                label = "মোট গ্রহণ করলাম",
-                amountText = MoneyUtils.formatBdtFixedDecimals(totalReceived),
+                label = "মোট গ্রহণ / নিষ্পত্তি",
+                amountText = MoneyUtils.formatBdtFixedDecimals(metrics.totalReceivedPaisa),
+                statusSubtitle = "পার্টনারের পরিশোধ",
                 tone = LedgerTone.INCOMING_MINT
             ),
             LedgerSummaryBoxModel(
-                label = "বর্তমান নেট হিসাব",
-                amountText = MoneyUtils.formatBdtFixedDecimals(abs(netBalance)),
-                statusSubtitle = netStatus,
+                label = "একক পার্টনার কমিশন",
+                amountText = MoneyUtils.formatBdtFixedDecimals(metrics.partnerCommissionPaisa),
+                statusSubtitle = commSubtitle,
                 tone = LedgerTone.NET_INDIGO
+            ),
+            LedgerSummaryBoxModel(
+                label = "বর্তমান আসল ব্যালেন্স",
+                amountText = MoneyUtils.formatBdtFixedDecimals(metrics.unsettledBalancePaisa),
+                statusSubtitle = "$netStatus • কমিশন বাদে",
+                tone = LedgerTone.WARNING_AMBER
             )
         )
     }
 
     val bannerTitle = "${partner.name} — লেনদেনের হিসাব"
-    val bannerSubtitle = if (totalCommission > 0L) {
-        "পার্টনারকে দেওয়া কমিশন: ${MoneyUtils.formatBdtFixedDecimals(totalCommission)} • মোট এন্ট্রি: ${MoneyUtils.toBengaliDigits(allEntries.size.toString())}"
-    } else {
-        "সকল লেনদেনের হিসাব বিবরণী • মোট এন্ট্রি: ${MoneyUtils.toBengaliDigits(allEntries.size.toString())}"
-    }
+    val bannerSubtitle =
+        "মোট আসল: ${MoneyUtils.formatBdtFixedDecimals(metrics.unsettledBalancePaisa)} ($netStatus) • কমিশন: ${MoneyUtils.formatBdtFixedDecimals(metrics.partnerCommissionPaisa)} • এন্ট্রি: ${MoneyUtils.toBengaliDigits(allEntries.size.toString())}"
 
-    val statementData = remember(bannerTitle, bannerSubtitle, summaryBoxes, filteredEntries, netBalance) {
+    val statementData = remember(bannerTitle, summaryBoxes, filteredEntries, metrics) {
         LedgerStatementData(
             title = bannerTitle,
             subtitle = "তারিখ: ${MoneyUtils.formatDateTimeBn(System.currentTimeMillis())} • এন্ট্রি: ${MoneyUtils.toBengaliDigits(filteredEntries.size.toString())}",
@@ -219,7 +248,7 @@ fun PartnerLedgerScreen(
                     note = e.note
                 )
             },
-            footerSummary = "মোট টাকা দিলাম: ${MoneyUtils.formatBdtFixedDecimals(totalSent)} | মোট গ্রহণ: ${MoneyUtils.formatBdtFixedDecimals(totalReceived)} | নেট: ${MoneyUtils.formatBdtFixedDecimals(netBalance)}"
+            footerSummary = "মোট দিলাম: ${MoneyUtils.formatBdtFixedDecimals(metrics.totalGivenPaisa)} | মোট গ্রহণ: ${MoneyUtils.formatBdtFixedDecimals(metrics.totalReceivedPaisa)} | কমিশন: ${MoneyUtils.formatBdtFixedDecimals(metrics.partnerCommissionPaisa)} | আসল ব্যালেন্স: ${MoneyUtils.formatBdtFixedDecimals(metrics.netBalancePaisa)}"
         )
     }
 
@@ -252,6 +281,73 @@ fun PartnerLedgerScreen(
             )
         },
         summaryBoxes = summaryBoxes,
+        headerExtraContent = {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "পার্টনার নিষ্পত্তি ও কমিশন হিসাব",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    PartnerMetricRow(
+                        label = "মোট টাকা দিলাম (আসল, কমিশন ছাড়া)",
+                        value = MoneyUtils.formatBdtFixedDecimals(metrics.totalGivenPaisa)
+                    )
+                    PartnerMetricRow(
+                        label = "মোট গ্রহণ / নিষ্পত্তি (আসল)",
+                        value = MoneyUtils.formatBdtFixedDecimals(metrics.totalReceivedPaisa),
+                        valueColor = ProfitGreen
+                    )
+                    PartnerMetricRow(
+                        label = "রেকর্ডকৃত কমিশন (গ্রহণের সময়)",
+                        value = MoneyUtils.formatBdtFixedDecimals(metrics.recordedCommissionPaisa),
+                        valueColor = MaterialTheme.colorScheme.primary
+                    )
+                    PartnerMetricRow(
+                        label = "ডিফল্ট কমিশন (ক্লিয়ার্ডের ৫৳/১০০০৳)",
+                        value = MoneyUtils.formatBdtFixedDecimals(metrics.defaultClearCommissionPaisa)
+                    )
+                    PartnerMetricRow(
+                        label = "বর্তমান আসল ব্যালেন্স (কমিশন বাদে)",
+                        value = "${MoneyUtils.formatBdtFixedDecimals(metrics.unsettledBalancePaisa)} ($netStatus)",
+                        valueColor = if (metrics.netBalancePaisa < 0L) LossRed else MaterialTheme.colorScheme.onSurface
+                    )
+
+                    val hasDataToClear = partnerTxs.isNotEmpty() ||
+                        metrics.totalGivenPaisa > 0L ||
+                        metrics.totalReceivedPaisa > 0L ||
+                        metrics.recordedCommissionPaisa > 0L ||
+                        metrics.unsettledBalancePaisa > 0L
+
+                    if (isOwner && hasDataToClear) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Button(
+                            onClick = { showClearConfirmDialog = true },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.tertiary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("partner_clear_reset_btn")
+                        ) {
+                            Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("হিসাব ক্লিয়ার ও রিসেট")
+                        }
+                    }
+                }
+            }
+        },
         methodOptions = methodOptions,
         selectedMethod = selectedMethod,
         onSelectMethod = { selectedMethod = it },
@@ -293,18 +389,125 @@ fun PartnerLedgerScreen(
         )
     }
 
+    if (showClearConfirmDialog) {
+        var settleCommText by remember(showClearConfirmDialog, metrics.partnerCommissionPaisa) {
+            mutableStateOf(
+                if (metrics.partnerCommissionPaisa > 0L) {
+                    ledgerPaisaToInputString(metrics.partnerCommissionPaisa)
+                } else ""
+            )
+        }
+        val finalSettlementComm = (MoneyUtils.parseBdtToPaisa(settleCommText) ?: 0L).coerceAtLeast(0L)
+
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) showClearConfirmDialog = false },
+            title = { Text("হিসাব ক্লিয়ার ও রিসেট নিশ্চিত করুন", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${partner.name}-এর ${MoneyUtils.toBengaliDigits(partnerTxs.size.toString())}টি লেনদেন নিষ্পত্তি করে মুছে ফেলা হবে, ব্যালেন্স ও কমিশন ০ করা হবে এবং পূর্ণাঙ্গ নিষ্পত্তি রিসিপ্ট তৈরি হবে।",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    HorizontalDivider()
+                    PartnerMetricRow(
+                        label = "মোট টাকা দিলাম (আসল)",
+                        value = MoneyUtils.formatBdtFixedDecimals(metrics.totalGivenPaisa)
+                    )
+                    PartnerMetricRow(
+                        label = "মোট গ্রহণ / নিষ্পত্তি (আসল)",
+                        value = MoneyUtils.formatBdtFixedDecimals(metrics.totalReceivedPaisa),
+                        valueColor = ProfitGreen
+                    )
+                    PartnerMetricRow(
+                        label = "বর্তমান আসল ব্যালেন্স",
+                        value = "${MoneyUtils.formatBdtFixedDecimals(metrics.unsettledBalancePaisa)} ($netStatus)"
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BdtAmountField(
+                            value = settleCommText,
+                            onValueChange = { settleCommText = it },
+                            label = "একক নিষ্পত্তি কমিশন (৫৳/১০০০৳)",
+                            testTag = "settle_commission_input",
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                settleCommText = if (metrics.defaultClearCommissionPaisa > 0L) {
+                                    ledgerPaisaToInputString(metrics.defaultClearCommissionPaisa)
+                                } else ""
+                            },
+                            modifier = Modifier.testTag("settle_calc_default_comm_btn")
+                        ) {
+                            Text("৫৳/১০০০৳")
+                        }
+                    }
+                    Text(
+                        "ক্লিয়ার ও রিসেট করার পর পার্টনারের ব্যালেন্স ও কমিশন ০ হবে এবং এই একক কমিশন আসল ব্যালেন্স পরিবর্তন ছাড়াই রেকর্ড থাকবে।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isBusy,
+                    onClick = {
+                        val settledAt = System.currentTimeMillis()
+                        val snapshot = PartnerSettlementSnapshot(
+                            receiptId = "STL-${settledAt.toString().takeLast(6)}",
+                            partnerId = partner.id,
+                            partnerName = partner.name,
+                            settledAtMillis = settledAt,
+                            transactions = partnerTxs.sortedBy { it.businessDateMillis },
+                            metrics = metrics.copy(partnerCommissionPaisa = finalSettlementComm)
+                        )
+                        onClearAndResetPartner(partner, snapshot) { savedSnapshot ->
+                            showClearConfirmDialog = false
+                            settlementReceiptSnapshot = savedSnapshot
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_clear_reset_btn")
+                ) { Text("ক্লিয়ার ও রিসেট করুন") }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    enabled = !isBusy,
+                    onClick = { showClearConfirmDialog = false }
+                ) { Text("বাতিল") }
+            }
+        )
+    }
+
     actionTargetTx?.let { tx ->
         val isOut = tx.type == TxType.PARTNER_SEND
-        val accName = accountMap[if (isOut) tx.payAccountId else tx.receiveAccountId]?.displayName ?: "-"
+        val isOpening = tx.subType == "OPENING_BALANCE"
+        val accName = if (isOpening) {
+            "পূর্বের জের"
+        } else {
+            accountMap[if (isOut) tx.payAccountId else tx.receiveAccountId]?.displayName ?: "-"
+        }
         val amt = if (isOut) tx.payAmountPaisa else tx.receiveAmountPaisa
+        val typeText = when {
+            isOpening && isOut -> "পূর্বের জের (পাওনা)"
+            isOpening && !isOut -> "পূর্বের জের (দেনা)"
+            isOut -> "টাকা দিলাম"
+            else -> "গ্রহণ করলাম"
+        }
         AlertDialog(
             onDismissRequest = { actionTargetTx = null },
             title = { Text("এন্ট্রি পরিচালনা", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${partner.name} • ${if (isOut) "টাকা দিলাম" else "গ্রহণ করলাম"}", fontWeight = FontWeight.SemiBold)
+                    Text("${partner.name} • $typeText", fontWeight = FontWeight.SemiBold)
                     Text("তারিখ: ${MoneyUtils.formatDateDmy(tx.businessDateMillis)} | মাধ্যম: $accName")
                     Text("টাকার পরিমাণ: ${MoneyUtils.formatBdtFixedDecimals(amt)}", fontWeight = FontWeight.Bold)
+                    if (!isOut && tx.commissionExpensePaisa > 0L) {
+                        Text("একক কমিশন: ${MoneyUtils.formatBdtFixedDecimals(tx.commissionExpensePaisa)}", color = ProfitGreen)
+                    }
                     if (tx.note.isNotBlank()) Text("মন্তব্য: ${tx.note}", style = MaterialTheme.typography.bodySmall)
                     FilledTonalButton(
                         onClick = {
@@ -323,13 +526,15 @@ fun PartnerLedgerScreen(
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            editingTx = tx
-                            actionTargetTx = null
-                        },
-                        modifier = Modifier.testTag("partner_ledger_edit_btn")
-                    ) { Text("সম্পাদনা") }
+                    if (!isOpening) {
+                        Button(
+                            onClick = {
+                                editingTx = tx
+                                actionTargetTx = null
+                            },
+                            modifier = Modifier.testTag("partner_ledger_edit_btn")
+                        ) { Text("সম্পাদনা") }
+                    }
                     OutlinedButton(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = LossRed),
                         onClick = {
@@ -403,4 +608,47 @@ fun PartnerLedgerScreen(
             onNotify = onNotify
         )
     }
+
+    settlementReceiptSnapshot?.let { snapshot ->
+        PartnerSettlementReceiptDialog(
+            snapshot = snapshot,
+            accountMap = accountMap,
+            onDismiss = { settlementReceiptSnapshot = null },
+            onNotify = onNotify
+        )
+    }
+}
+
+@Composable
+private fun PartnerMetricRow(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Bold,
+            color = valueColor
+        )
+    }
+}
+
+private fun ledgerPaisaToInputString(paisa: Long): String {
+    if (paisa <= 0L) return ""
+    val whole = paisa / 100L
+    val rem = paisa % 100L
+    return if (rem == 0L) whole.toString() else "$whole.${rem.toString().padStart(2, '0')}"
 }

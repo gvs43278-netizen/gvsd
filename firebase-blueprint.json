@@ -55,6 +55,7 @@
         "totalSentPaisa": { "type": "integer" },
         "totalReceivedPaisa": { "type": "integer" },
         "totalCommissionExpensePaisa": { "type": "integer" },
+        "balancePaisa": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [

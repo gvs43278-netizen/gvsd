@@ -17,6 +17,7 @@ import com.example.domain.LedgerTransaction
 import com.example.domain.LoanRecord
 import com.example.domain.LoanRepayment
 import com.example.domain.Partner
+import com.example.domain.PartnerSettlementSnapshot
 import com.example.domain.PendingTransaction
 import com.example.domain.TxDraft
 import com.example.domain.UiState
@@ -357,6 +358,25 @@ class BusinessViewModel(
             res.onSuccess {
                 _events.emit("পার্টনার কমিশন রেট আপডেট হয়েছে।")
             }.onFailure { err ->
+                _events.emit(toBengaliFirestoreMessage(err))
+            }
+        }
+    }
+
+    fun clearAndResetPartnerAccount(
+        partner: Partner,
+        snapshot: PartnerSettlementSnapshot,
+        onSuccess: (PartnerSettlementSnapshot) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.clearAndResetPartnerAccount(partner, snapshot)
+            _isBusy.value = false
+            res.onSuccess { savedSnapshot ->
+                _events.emit("${partner.name}-এর হিসাব ক্লিয়ার ও রিসেট সম্পন্ন হয়েছে।")
+                onSuccess(savedSnapshot)
+            }.onFailure { err ->
+                if (isQuotaExceededError(err)) _quotaExceededWarning.value = true
                 _events.emit(toBengaliFirestoreMessage(err))
             }
         }

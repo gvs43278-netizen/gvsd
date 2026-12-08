@@ -29,6 +29,7 @@ import com.example.domain.LoanRecord
 import com.example.domain.LoanRepayment
 import com.example.domain.MoneyUtils
 import com.example.domain.Partner
+import com.example.domain.PartnerSettlementSnapshot
 import com.example.domain.PendingTransaction
 import com.example.domain.ReportCategory
 import com.example.domain.TxType
@@ -479,7 +480,8 @@ object ReportExporter {
         val boxBgPaints = listOf(
             Paint().apply { color = Color.parseColor("#FFF1F2") },
             Paint().apply { color = Color.parseColor("#ECFDF5") },
-            Paint().apply { color = Color.parseColor("#EEF2FF") }
+            Paint().apply { color = Color.parseColor("#EEF2FF") },
+            Paint().apply { color = Color.parseColor("#FFFBEB") }
         )
         val boxLabelPaint = Paint().apply {
             color = Color.parseColor("#475569")
@@ -535,7 +537,7 @@ object ReportExporter {
         // Columns: তারিখ, মাধ্যম, লেনদেনের ধরন, টাকার পরিমাণ, মন্তব্য
         val colWidths = floatArrayOf(78f, 70f, 108f, 105f, 170f)
         val headers = listOf("তারিখ", "মাধ্যম", "লেনদেনের ধরন", "টাকার পরিমাণ", "মন্তব্য")
-        val rowsPerPageFirst = 26
+        val rowsPerPageFirst = if (data.summaryBoxes.size >= 4) 22 else 26
         val rowsPerPageRest = 31
 
         val pages = mutableListOf<List<LedgerStatementRow>>()
@@ -564,22 +566,40 @@ object ReportExporter {
                 canvas.drawText(data.subtitle.take(75), margin + 12f, y + 41f, bannerSubPaint)
                 y += 64f
 
-                // 3 Summary Boxes
+                // Summary Boxes (supports 3-box row or 4-box 2x2 grid)
                 if (data.summaryBoxes.isNotEmpty()) {
-                    val count = data.summaryBoxes.size.coerceAtMost(3)
                     val gap = 8f
-                    val boxW = (contentWidth - gap * (count - 1)) / count
-                    for (i in 0 until count) {
-                        val (lbl, amt, sub) = data.summaryBoxes[i]
-                        val left = margin + i * (boxW + gap)
-                        canvas.drawRoundRect(left, y, left + boxW, y + 48f, 6f, 6f, boxBgPaints[i % boxBgPaints.size])
-                        canvas.drawText(lbl.take(22), left + 8f, y + 14f, boxLabelPaint)
-                        canvas.drawText(amt.take(18), left + 8f, y + 30f, boxValuePaint)
-                        if (sub.isNotBlank()) {
-                            canvas.drawText(sub.take(24), left + 8f, y + 42f, boxLabelPaint)
+                    if (data.summaryBoxes.size >= 4) {
+                        val boxW = (contentWidth - gap) / 2f
+                        data.summaryBoxes.take(4).chunked(2).forEachIndexed { rowIdx, pair ->
+                            pair.forEachIndexed { colIdx, (lbl, amt, sub) ->
+                                val boxIdx = rowIdx * 2 + colIdx
+                                val left = margin + colIdx * (boxW + gap)
+                                canvas.drawRoundRect(left, y, left + boxW, y + 48f, 6f, 6f, boxBgPaints[boxIdx % boxBgPaints.size])
+                                canvas.drawText(lbl.take(26), left + 8f, y + 14f, boxLabelPaint)
+                                canvas.drawText(amt.take(20), left + 8f, y + 30f, boxValuePaint)
+                                if (sub.isNotBlank()) {
+                                    canvas.drawText(sub.take(30), left + 8f, y + 42f, boxLabelPaint)
+                                }
+                            }
+                            y += 54f
                         }
+                        y += 4f
+                    } else {
+                        val count = data.summaryBoxes.size.coerceAtMost(3)
+                        val boxW = (contentWidth - gap * (count - 1)) / count
+                        for (i in 0 until count) {
+                            val (lbl, amt, sub) = data.summaryBoxes[i]
+                            val left = margin + i * (boxW + gap)
+                            canvas.drawRoundRect(left, y, left + boxW, y + 48f, 6f, 6f, boxBgPaints[i % boxBgPaints.size])
+                            canvas.drawText(lbl.take(22), left + 8f, y + 14f, boxLabelPaint)
+                            canvas.drawText(amt.take(18), left + 8f, y + 30f, boxValuePaint)
+                            if (sub.isNotBlank()) {
+                                canvas.drawText(sub.take(24), left + 8f, y + 42f, boxLabelPaint)
+                            }
+                        }
+                        y += 58f
                     }
-                    y += 58f
                 }
             } else {
                 canvas.drawText("${data.title} (পৃষ্ঠা ${MoneyUtils.toBengaliDigits((pageIndex + 1).toString())})", margin, y + 14f, footerPaint)
@@ -723,15 +743,21 @@ object ReportExporter {
         tx: LedgerTransaction,
         accountMap: Map<String, Account>
     ): TransactionReceiptData {
+        val isOpeningBalance = tx.subType == "OPENING_BALANCE"
+        val isPartnerCommissionIncome = tx.subType == "PARTNER_MATCHED_COMMISSION"
+        val isPartnerSettlementCommission = tx.subType == "PARTNER_SETTLEMENT_COMMISSION"
         val recAcc = accountMap[tx.receiveAccountId]
         val payAcc = accountMap[tx.payAccountId]
         val primaryCategory = when {
+            isOpeningBalance -> "OPENING"
             payAcc != null && tx.payAmountPaisa > 0L -> payAcc.category
             recAcc != null && tx.receiveAmountPaisa > 0L -> recAcc.category
             else -> "CASH"
         }
 
         val paymentMethodLabel = when {
+            isOpeningBalance -> "পূর্বের জের (ক্যারি-ফরওয়ার্ড)"
+            isPartnerCommissionIncome || isPartnerSettlementCommission -> "পার্টনার নিষ্পত্তি কমিশন"
             tx.type == TxType.INTERNAL_TRANSFER ->
                 "${payAcc?.displayName ?: tx.payAccountId} → ${recAcc?.displayName ?: tx.receiveAccountId}"
             tx.receiveAmountPaisa > 0L && tx.payAmountPaisa > 0L ->
@@ -749,20 +775,30 @@ object ReportExporter {
                 if (tx.subType == "RECEIVABLE") "ঋণগ্রহীতা (পাওনা)" else "ঋণদাতা (দেনা)"
             TxType.SHOP_EXPENSE, TxType.BILL_PAYMENT -> "খাত / প্রাপক"
             TxType.INTERNAL_TRANSFER -> "ট্রান্সফার বিবরণ"
-            else -> "গ্রাহক / পক্ষ"
+            else -> if (isPartnerCommissionIncome || isPartnerSettlementCommission) "পার্টনার" else "গ্রাহক / পক্ষ"
         }
 
-        val txTypeLabel = when (tx.type) {
-            TxType.PARTNER_SEND -> "পার্টনারকে টাকা প্রদান"
-            TxType.PARTNER_RECEIVE -> "পার্টনার থেকে গ্রহণ"
-            TxType.LOAN_DISBURSE ->
+        val txTypeLabel = when {
+            isOpeningBalance && tx.type == TxType.PARTNER_SEND -> "পূর্বের জের (পাওনা)"
+            isOpeningBalance && tx.type == TxType.PARTNER_RECEIVE -> "পূর্বের জের (দেনা)"
+            isPartnerCommissionIncome -> "পার্টনার নিষ্পত্তি কমিশন আয়"
+            isPartnerSettlementCommission -> "পার্টনার নিষ্পত্তি কমিশন"
+            tx.type == TxType.PARTNER_SEND -> "পার্টনারকে টাকা প্রদান"
+            tx.type == TxType.PARTNER_RECEIVE -> "পার্টনার থেকে গ্রহণ"
+            tx.type == TxType.LOAN_DISBURSE ->
                 if (tx.subType == "RECEIVABLE") "লোন প্রদান (পাওনা)" else "লোন গ্রহণ (দেনা)"
-            TxType.LOAN_REPAYMENT ->
+            tx.type == TxType.LOAN_REPAYMENT ->
                 if (tx.subType == "RECEIVABLE") "লোন ফেরত আদায়" else "লোন কিস্তি পরিশোধ"
             else -> AccountingEngine.txTypeLabelBn(tx.type)
         }
 
-        val mainAmount = maxOf(tx.receiveAmountPaisa, tx.payAmountPaisa, tx.expenseAmountPaisa)
+        val mainAmount = maxOf(
+            tx.receiveAmountPaisa,
+            tx.payAmountPaisa,
+            tx.expenseAmountPaisa,
+            if (isPartnerCommissionIncome) tx.commissionIncomePaisa else 0L,
+            if (isPartnerSettlementCommission) tx.commissionExpensePaisa else 0L
+        )
         val extra = buildList {
             if (tx.type == TxType.CUSTOMER_TX && tx.receiveAmountPaisa > 0L && tx.payAmountPaisa > 0L) {
                 add("গ্রহণ (+)" to MoneyUtils.formatBdtFixedDecimals(tx.receiveAmountPaisa))
@@ -1276,6 +1312,353 @@ object ReportExporter {
                     callback: WriteResultCallback
                 ) {
                     val doc = createReceiptPdfDocument(receipt)
+                    try {
+                        FileOutputStream(destination.fileDescriptor).use { out ->
+                            doc.writeTo(out)
+                        }
+                        callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                    } catch (e: Exception) {
+                        callback.onWriteFailed(e.message)
+                    } finally {
+                        doc.close()
+                    }
+                }
+            },
+            null
+        )
+    }
+
+    // --- PARTNER SETTLEMENT RECEIPT PDF ("হিসাব নিষ্পত্তি রিসিপ্ট") ---
+
+    fun createPartnerSettlementPdfDocument(
+        snapshot: PartnerSettlementSnapshot,
+        accountMap: Map<String, Account>
+    ): PdfDocument {
+        val document = PdfDocument()
+        val pageWidth = 595
+        val pageHeight = 842
+        val margin = 32f
+        val contentWidth = pageWidth - margin * 2f
+        val lineHeight = 20f
+
+        val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0F172A") }
+        val headerTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 14.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val headerSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            textSize = 9.5f
+        }
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F8FAFC") }
+        val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#475569")
+            textSize = 8.5f
+        }
+        val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#065F46")
+            textSize = 11.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val tableHeaderBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#312E81") }
+        val tableHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 9f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val rowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 8.5f
+        }
+        val outPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#B91C1C")
+            textSize = 8.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val inPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#047857")
+            textSize = 8.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val zebraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F1F5F9") }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E2E8F0")
+            strokeWidth = 0.8f
+        }
+        val dashedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f
+            pathEffect = DashPathEffect(floatArrayOf(7f, 5f), 0f)
+        }
+
+        val m = snapshot.metrics
+        val netDirText = when {
+            m.netBalancePaisa > 0L -> "পার্টনারের কাছে পাওনা"
+            m.netBalancePaisa < 0L -> "পার্টনারকে দেনা"
+            else -> "হিসাব সমান"
+        }
+
+        val colWidths = floatArrayOf(74f, 68f, 108f, 102f, 179f)
+        val headers = listOf("তারিখ", "মাধ্যম", "লেনদেনের ধরন", "টাকার পরিমাণ", "মন্তব্য")
+
+        val rowsPerPageFirst = 20
+        val rowsPerPageRest = 30
+        val pages = mutableListOf<List<LedgerTransaction>>()
+        if (snapshot.transactions.isEmpty()) {
+            pages.add(emptyList())
+        } else {
+            var idx = 0
+            while (idx < snapshot.transactions.size) {
+                val limit = if (pages.isEmpty()) rowsPerPageFirst else rowsPerPageRest
+                val end = minOf(idx + limit, snapshot.transactions.size)
+                pages.add(snapshot.transactions.subList(idx, end))
+                idx = end
+            }
+        }
+
+        pages.forEachIndexed { pageIndex, pageTxs ->
+            val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageIndex + 1).create()
+            val page = document.startPage(pageInfo)
+            val canvas = page.canvas
+
+            var y = margin
+            if (pageIndex == 0) {
+                // Dark Navy Banner
+                canvas.drawRoundRect(margin, y, pageWidth - margin, y + 60f, 8f, 8f, headerBgPaint)
+                canvas.drawText("হিসাব নিষ্পত্তি রিসিপ্ট • ${snapshot.partnerName}", margin + 12f, y + 24f, headerTitlePaint)
+                canvas.drawText(
+                    "রিসিপ্ট নং: ${snapshot.receiptId} | তারিখ: ${MoneyUtils.formatDateTimeBn(snapshot.settledAtMillis)} | মোট এন্ট্রি: ${MoneyUtils.toBengaliDigits(snapshot.transactions.size.toString())}",
+                    margin + 12f,
+                    y + 44f,
+                    headerSubPaint
+                )
+                y += 70f
+
+                // 2x2 Summary Cards
+                val gap = 8f
+                val boxW = (contentWidth - gap) / 2f
+                val boxItems = listOf(
+                    Triple("মোট টাকা দিলাম (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalGivenPaisa), "প্রেরণে কোনো কমিশন নেই"),
+                    Triple("মোট গ্রহণ / নিষ্পত্তি (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalReceivedPaisa), "পার্টনারের পরিশোধ"),
+                    Triple("একক পার্টনার কমিশন", MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa), "ক্লিয়ার্ডের ৫৳/১০০০৳ বা নির্ধারিত"),
+                    Triple("নিষ্পত্তি পূর্ব আসল ব্যালেন্স", MoneyUtils.formatBdtFixedDecimals(m.unsettledBalancePaisa), netDirText)
+                )
+                boxItems.chunked(2).forEachIndexed { rIdx, pair ->
+                    pair.forEachIndexed { cIdx, (lbl, valStr, sub) ->
+                        val left = margin + cIdx * (boxW + gap)
+                        canvas.drawRoundRect(left, y, left + boxW, y + 50f, 6f, 6f, cardPaint)
+                        canvas.drawRoundRect(left, y, left + boxW, y + 50f, 6f, 6f, cardBorderPaint)
+                        canvas.drawText(lbl.take(32), left + 8f, y + 14f, labelPaint)
+                        canvas.drawText(valStr.take(22), left + 8f, y + 30f, if (rIdx == 1 && cIdx == 0) highlightPaint else valuePaint)
+                        canvas.drawText(sub.take(36), left + 8f, y + 43f, labelPaint)
+                    }
+                    y += 56f
+                }
+
+                canvas.drawText(
+                    "ক্লিয়ার্ড পরিমাণ: ${MoneyUtils.formatBdtFixedDecimals(m.totalReceivedPaisa)}   |   একক কমিশন: ${MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa)} (আসল ব্যালেন্স অপরিবর্তিত)",
+                    margin + 4f,
+                    y + 10f,
+                    valuePaint.apply { textSize = 9.5f }
+                )
+                y += 20f
+            } else {
+                canvas.drawText(
+                    "হিসাব নিষ্পত্তি রিসিপ্ট • ${snapshot.partnerName} (পৃষ্ঠা ${MoneyUtils.toBengaliDigits((pageIndex + 1).toString())})",
+                    margin,
+                    y + 14f,
+                    valuePaint.apply { textSize = 10f }
+                )
+                y += 24f
+            }
+
+            // Table Header
+            canvas.drawRect(margin, y, pageWidth - margin, y + 22f, tableHeaderBgPaint)
+            var hx = margin + 6f
+            headers.forEachIndexed { idx, h ->
+                canvas.drawText(h, hx, y + 15f, tableHeaderPaint)
+                hx += colWidths[idx]
+            }
+            y += 22f
+
+            if (pageTxs.isEmpty()) {
+                canvas.drawText("পূর্ববর্তী হিসাব থেকে শূন্য লেনদেন নিষ্পত্তি হয়েছে।", margin + 8f, y + 16f, rowPaint)
+                y += lineHeight
+            } else {
+                pageTxs.forEachIndexed { idx, tx ->
+                    if (idx % 2 == 1) {
+                        canvas.drawRect(margin, y, pageWidth - margin, y + lineHeight, zebraPaint)
+                    }
+                    val isOut = tx.type == TxType.PARTNER_SEND
+                    val isOpening = tx.subType == "OPENING_BALANCE"
+                    val accId = if (isOut) tx.payAccountId else tx.receiveAccountId
+                    val methodLabel = if (isOpening) "পূর্বের জের" else MoneyUtils.methodLabelBn(accountMap[accId]?.category ?: "CASH")
+                    val typeLabel = when {
+                        isOpening && isOut -> "পূর্বের জের (পাওনা)"
+                        isOpening && !isOut -> "পূর্বের জের (দেনা)"
+                        isOut -> "টাকা দিলাম"
+                        else -> "গ্রহণ করলাম"
+                    }
+                    val amt = if (isOut) tx.payAmountPaisa else tx.receiveAmountPaisa
+
+                    var rx = margin + 6f
+                    canvas.drawText(MoneyUtils.formatDateDmy(tx.businessDateMillis).take(12), rx, y + 14f, rowPaint)
+                    rx += colWidths[0]
+                    canvas.drawText(methodLabel.take(12), rx, y + 14f, rowPaint)
+                    rx += colWidths[1]
+                    canvas.drawText(typeLabel.take(18), rx, y + 14f, if (isOut) outPaint else inPaint)
+                    rx += colWidths[2]
+                    canvas.drawText(MoneyUtils.formatBdtFixedDecimals(amt).take(18), rx, y + 14f, if (isOut) outPaint else inPaint)
+                    rx += colWidths[3]
+                    canvas.drawText(tx.note.ifBlank { "-" }.take(30), rx, y + 14f, rowPaint)
+
+                    y += lineHeight
+                    canvas.drawLine(margin, y, pageWidth - margin, y, borderPaint)
+                }
+            }
+
+            if (pageIndex == pages.lastIndex) {
+                y += 14f
+                canvas.drawPath(Path().apply { moveTo(margin, y); lineTo(pageWidth - margin, y) }, dashedPaint)
+                y += 20f
+                canvas.drawText(
+                    "পার্টনার হিসাব ক্লিয়ার ও রিসেট সম্পন্ন (ব্যালেন্স ও কমিশন ৳০ করা হয়েছে)",
+                    margin,
+                    y,
+                    highlightPaint.apply { textSize = 10.5f }
+                )
+                canvas.drawText(
+                    "এটি একটি ইলেকট্রনিক নিষ্পত্তি রিসিপ্ট • Business Manager Pro",
+                    margin,
+                    y + 18f,
+                    labelPaint
+                )
+
+                // Circular SETTLED stamp
+                val stampColor = Color.parseColor("#059669")
+                val cx = pageWidth - margin - 36f
+                val cy = y + 6f
+                val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = stampColor
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2f
+                }
+                val sText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = stampColor
+                    textSize = 10f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+                canvas.save()
+                canvas.rotate(-12f, cx, cy)
+                canvas.drawCircle(cx, cy, 26f, ring)
+                canvas.drawText("SETTLED", cx, cy + 3.5f, sText)
+                canvas.restore()
+            }
+
+            document.finishPage(page)
+        }
+
+        return document
+    }
+
+    fun writePartnerSettlementPdf(
+        snapshot: PartnerSettlementSnapshot,
+        accountMap: Map<String, Account>,
+        outputStream: OutputStream
+    ) {
+        val doc = createPartnerSettlementPdfDocument(snapshot, accountMap)
+        try {
+            doc.writeTo(outputStream)
+        } finally {
+            doc.close()
+        }
+    }
+
+    fun sharePartnerSettlementPdf(
+        context: Context,
+        snapshot: PartnerSettlementSnapshot,
+        accountMap: Map<String, Account>
+    ): Result<Unit> {
+        return try {
+            val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
+            val safeName = snapshot.partnerId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "partner" }
+            val outFile = File(dir, "settlement_${safeName}_${System.currentTimeMillis()}.pdf")
+            FileOutputStream(outFile).use { out ->
+                writePartnerSettlementPdf(snapshot, accountMap, out)
+            }
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                outFile
+            )
+            AppLockGuard.suppressNextLock()
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "হিসাব নিষ্পত্তি রিসিপ্ট - ${snapshot.partnerName}")
+                putExtra(
+                    Intent.EXTRA_TEXT,
+                    "${snapshot.partnerName} হিসাব নিষ্পত্তি (${snapshot.receiptId})\n" +
+                        "ক্লিয়ার্ড পরিমাণ: ${MoneyUtils.formatBdtFixedDecimals(snapshot.metrics.totalReceivedPaisa)} | " +
+                        "একক কমিশন: ${MoneyUtils.formatBdtFixedDecimals(snapshot.metrics.partnerCommissionPaisa)} | " +
+                        "নিষ্পত্তি পূর্ব ব্যালেন্স: ${MoneyUtils.formatBdtFixedDecimals(snapshot.metrics.unsettledBalancePaisa)}"
+                )
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "নিষ্পত্তি রিসিপ্ট PDF শেয়ার করুন"))
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun printPartnerSettlement(
+        context: Context,
+        snapshot: PartnerSettlementSnapshot,
+        accountMap: Map<String, Account>
+    ) {
+        AppLockGuard.suppressNextLock()
+        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+        printManager.print(
+            "Settlement ${snapshot.receiptId}",
+            object : PrintDocumentAdapter() {
+                override fun onLayout(
+                    oldAttributes: PrintAttributes?,
+                    newAttributes: PrintAttributes,
+                    cancellationSignal: CancellationSignal?,
+                    callback: LayoutResultCallback,
+                    extras: Bundle?
+                ) {
+                    if (cancellationSignal?.isCanceled == true) {
+                        callback.onLayoutCancelled()
+                        return
+                    }
+                    val info = PrintDocumentInfo.Builder("settlement_${snapshot.receiptId}.pdf")
+                        .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                        .build()
+                    callback.onLayoutFinished(info, true)
+                }
+
+                override fun onWrite(
+                    pages: Array<out PageRange>?,
+                    destination: ParcelFileDescriptor,
+                    cancellationSignal: CancellationSignal?,
+                    callback: WriteResultCallback
+                ) {
+                    val doc = createPartnerSettlementPdfDocument(snapshot, accountMap)
                     try {
                         FileOutputStream(destination.fileDescriptor).use { out ->
                             doc.writeTo(out)
