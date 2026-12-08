@@ -1449,11 +1449,12 @@ object ReportExporter {
                 // 2x2 Summary Cards
                 val gap = 8f
                 val boxW = (contentWidth - gap) / 2f
+                val givenSub = if (m.openingCarryForwardPaisa > 0L) "পূর্বের জেরসহ আসল প্রদত্ত" else "প্রেরণে কোনো কমিশন নেই"
                 val boxItems = listOf(
-                    Triple("মোট টাকা দিলাম (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalGivenPaisa), "প্রেরণে কোনো কমিশন নেই"),
-                    Triple("মোট গ্রহণ / নিষ্পত্তি (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalReceivedPaisa), "পার্টনারের পরিশোধ"),
-                    Triple("একক পার্টনার কমিশন", MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa), "ক্লিয়ার্ডের ৫৳/১০০০৳ বা নির্ধারিত"),
-                    Triple("নিষ্পত্তি পূর্ব আসল ব্যালেন্স", MoneyUtils.formatBdtFixedDecimals(m.unsettledBalancePaisa), netDirText)
+                    Triple("মোট টাকা দিলাম (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalGivenPaisa), givenSub),
+                    Triple("মোট গ্রহণ করলাম (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalReceivedPaisa), "পার্টনারের পরিশোধ"),
+                    Triple("নিষ্পত্তিকৃত টার্নওভার", MoneyUtils.formatBdtFixedDecimals(m.matchedTurnoverPaisa), "কমিশন (৫৳/১০০০৳): ${MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa)}"),
+                    Triple("ক্যারি-ফরওয়ার্ড বাকি", MoneyUtils.formatBdtFixedDecimals(m.unsettledBalancePaisa), "$netDirText • কমিশন ছাড়া")
                 )
                 boxItems.chunked(2).forEachIndexed { rIdx, pair ->
                     pair.forEachIndexed { cIdx, (lbl, valStr, sub) ->
@@ -1468,10 +1469,10 @@ object ReportExporter {
                 }
 
                 canvas.drawText(
-                    "ক্লিয়ার্ড পরিমাণ: ${MoneyUtils.formatBdtFixedDecimals(m.totalReceivedPaisa)}   |   একক কমিশন: ${MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa)} (আসল ব্যালেন্স অপরিবর্তিত)",
+                    "নিষ্পত্তিকৃত: ${MoneyUtils.formatBdtFixedDecimals(m.matchedTurnoverPaisa)}  |  একক কমিশন: ${MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa)}  |  বাকি: ${MoneyUtils.formatBdtFixedDecimals(m.unsettledBalancePaisa)}",
                     margin + 4f,
                     y + 10f,
-                    valuePaint.apply { textSize = 9.5f }
+                    valuePaint.apply { textSize = 9.2f }
                 )
                 y += 20f
             } else {
@@ -1506,8 +1507,8 @@ object ReportExporter {
                     val accId = if (isOut) tx.payAccountId else tx.receiveAccountId
                     val methodLabel = if (isOpening) "পূর্বের জের" else MoneyUtils.methodLabelBn(accountMap[accId]?.category ?: "CASH")
                     val typeLabel = when {
-                        isOpening && isOut -> "পূর্বের জের (পাওনা)"
-                        isOpening && !isOut -> "পূর্বের জের (দেনা)"
+                        isOpening && isOutgoingLabel(isOut) -> "পূর্বের জের (পাওনা)"
+                        isOpening -> "পূর্বের জের (দেনা)"
                         isOut -> "টাকা দিলাম"
                         else -> "গ্রহণ করলাম"
                     }
@@ -1533,11 +1534,16 @@ object ReportExporter {
                 y += 14f
                 canvas.drawPath(Path().apply { moveTo(margin, y); lineTo(pageWidth - margin, y) }, dashedPaint)
                 y += 20f
+                val footerStatus = if (m.unsettledBalancePaisa > 0L) {
+                    "নিষ্পত্তি সম্পন্ন • ${MoneyUtils.formatBdtFixedDecimals(m.unsettledBalancePaisa)} বাকি কমিশন ছাড়া ক্যারি-ফরওয়ার্ড হয়েছে"
+                } else {
+                    "পার্টনার হিসাব ক্লিয়ার ও রিসেট সম্পন্ন (ব্যালেন্স ও কমিশন ৳০ করা হয়েছে)"
+                }
                 canvas.drawText(
-                    "পার্টনার হিসাব ক্লিয়ার ও রিসেট সম্পন্ন (ব্যালেন্স ও কমিশন ৳০ করা হয়েছে)",
+                    footerStatus,
                     margin,
                     y,
-                    highlightPaint.apply { textSize = 10.5f }
+                    highlightPaint.apply { textSize = 9.8f }
                 )
                 canvas.drawText(
                     "এটি একটি ইলেকট্রনিক নিষ্পত্তি রিসিপ্ট • Business Manager Pro",
@@ -1574,6 +1580,8 @@ object ReportExporter {
         return document
     }
 
+    private fun isOutgoingLabel(isOut: Boolean): Boolean = isOut
+
     fun writePartnerSettlementPdf(
         snapshot: PartnerSettlementSnapshot,
         accountMap: Map<String, Account>,
@@ -1587,18 +1595,32 @@ object ReportExporter {
         }
     }
 
+    fun generatePartnerSettlementPdfFile(
+        context: Context,
+        snapshot: PartnerSettlementSnapshot,
+        accountMap: Map<String, Account>
+    ): Result<File> {
+        return try {
+            val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
+            val safeName = snapshot.partnerId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "partner" }
+            val safeReceipt = snapshot.receiptId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            val outFile = File(dir, "settlement_${safeName}_${safeReceipt}.pdf")
+            FileOutputStream(outFile).use { out ->
+                writePartnerSettlementPdf(snapshot, accountMap, out)
+            }
+            Result.success(outFile)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun sharePartnerSettlementPdf(
         context: Context,
         snapshot: PartnerSettlementSnapshot,
         accountMap: Map<String, Account>
     ): Result<Unit> {
         return try {
-            val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
-            val safeName = snapshot.partnerId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "partner" }
-            val outFile = File(dir, "settlement_${safeName}_${System.currentTimeMillis()}.pdf")
-            FileOutputStream(outFile).use { out ->
-                writePartnerSettlementPdf(snapshot, accountMap, out)
-            }
+            val outFile = generatePartnerSettlementPdfFile(context, snapshot, accountMap).getOrThrow()
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -1612,9 +1634,9 @@ object ReportExporter {
                 putExtra(
                     Intent.EXTRA_TEXT,
                     "${snapshot.partnerName} হিসাব নিষ্পত্তি (${snapshot.receiptId})\n" +
-                        "ক্লিয়ার্ড পরিমাণ: ${MoneyUtils.formatBdtFixedDecimals(snapshot.metrics.totalReceivedPaisa)} | " +
-                        "একক কমিশন: ${MoneyUtils.formatBdtFixedDecimals(snapshot.metrics.partnerCommissionPaisa)} | " +
-                        "নিষ্পত্তি পূর্ব ব্যালেন্স: ${MoneyUtils.formatBdtFixedDecimals(snapshot.metrics.unsettledBalancePaisa)}"
+                        "নিষ্পত্তিকৃত টার্নওভার: ${MoneyUtils.formatBdtFixedDecimals(snapshot.metrics.matchedTurnoverPaisa)} | " +
+                        "একক কমিশন (৫৳/১০০০৳): ${MoneyUtils.formatBdtFixedDecimals(snapshot.metrics.partnerCommissionPaisa)} | " +
+                        "ক্যারি-ফরওয়ার্ড বাকি: ${MoneyUtils.formatBdtFixedDecimals(snapshot.metrics.unsettledBalancePaisa)}"
                 )
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

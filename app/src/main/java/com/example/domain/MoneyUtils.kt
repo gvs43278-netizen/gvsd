@@ -198,49 +198,41 @@ object MoneyUtils {
 object AccountingEngine {
 
     /**
-     * Sending money to any partner via any account records ONLY the principal amount sent (0 commission).
+     * Single-Mode Rule: Do NOT charge commission on every individual transaction as it happens.
+     * Commission (5 BDT per 1,000 BDT / 0.5%) is applied ONLY when a partner settles/clears a cycle.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun calculatePartnerCommissionExpense(
         partner: Partner,
         account: Account,
         amountPaisa: Long,
         isSendingToPartner: Boolean,
         manualOverridePaisa: Long? = null
-    ): Long {
-        if (isSendingToPartner || amountPaisa <= 0L) return 0L
-        if (manualOverridePaisa != null) {
-            return manualOverridePaisa.coerceAtLeast(0L)
-        }
-        val ratePerThousandPaisa = if (partner.canCustomizeCommission && partner.commissionPerThousandPaisa > 0L) {
-            partner.commissionPerThousandPaisa
-        } else {
-            500L
-        }
-        return calculatePartnerClearingCommission(amountPaisa, ratePerThousandPaisa)
-    }
+    ): Long = 0L
 
     /**
-     * Single-mode commission calculated strictly on the amount the partner is clearing/repaying.
-     * Default rate is 5 BDT (500 paisa) per 1,000 BDT (100,000 paisa), editable as needed.
+     * Single-Mode settlement commission: 5 BDT (500 paisa) per 1,000 BDT (100,000 paisa) = 0.5%
+     * of the Matched/Settled turnover.
      */
     fun calculatePartnerClearingCommission(
-        clearingAmountPaisa: Long,
+        matchedTurnoverPaisa: Long,
         ratePerThousandPaisa: Long = 500L
     ): Long {
-        if (clearingAmountPaisa <= 0L || ratePerThousandPaisa <= 0L) return 0L
-        return (clearingAmountPaisa * ratePerThousandPaisa) / 100_000L
+        if (matchedTurnoverPaisa <= 0L || ratePerThousandPaisa <= 0L) return 0L
+        return (matchedTurnoverPaisa * ratePerThousandPaisa) / 100_000L
     }
 
     /**
-     * Computes single-mode Partner cycle totals:
-     * - Send-money entries record ONLY principal sent (0 commission).
-     * - Clearing/repayment entries record single-mode commission without altering principal balance.
-     * - netBalancePaisa = totalGivenPaisa - totalReceivedPaisa (strictly principal).
+     * Computes Single-Mode Partner cycle totals:
+     * - No commission charged per individual transaction.
+     * - matchedTurnoverPaisa = min(totalGivenPaisa, totalReceivedPaisa) (includes any carried-forward opening balance).
+     * - partnerCommissionPaisa = 5 BDT per 1,000 BDT (0.5%) of matchedTurnoverPaisa.
+     * - unsettledBalancePaisa = abs(totalGivenPaisa - totalReceivedPaisa), carried forward with 0 commission.
      */
     fun computePartnerCycleMetrics(
         partner: Partner,
         transactions: List<LedgerTransaction>,
-        accounts: List<Account> = emptyList()
+        @Suppress("UNUSED_PARAMETER") accounts: List<Account> = emptyList()
     ): PartnerCycleMetrics {
         val activePartnerTxs = transactions.filter {
             !it.reversed &&
@@ -252,15 +244,17 @@ object AccountingEngine {
         if (activePartnerTxs.isEmpty()) {
             val given = partner.totalSentPaisa
             val received = partner.totalReceivedPaisa
+            val matched = minOf(given, received)
             val recordedComm = partner.totalCommissionExpensePaisa.coerceAtLeast(0L)
-            val defaultComm = calculatePartnerClearingCommission(received)
-            val effectiveComm = if (recordedComm > 0L) recordedComm else defaultComm
+            val singleModeComm = calculatePartnerClearingCommission(matched)
+            val effectiveComm = if (recordedComm > 0L) recordedComm else singleModeComm
             val net = if (given != 0L || received != 0L) given - received else partner.balancePaisa
             return PartnerCycleMetrics(
                 totalGivenPaisa = given,
                 totalReceivedPaisa = received,
+                openingCarryForwardPaisa = 0L,
+                matchedTurnoverPaisa = matched,
                 recordedCommissionPaisa = recordedComm,
-                defaultClearCommissionPaisa = defaultComm,
                 partnerCommissionPaisa = effectiveComm,
                 netBalancePaisa = net,
                 unsettledBalancePaisa = abs(net)
@@ -269,30 +263,42 @@ object AccountingEngine {
 
         var totalGiven = 0L
         var totalReceived = 0L
+        var openingCarryForward = 0L
         var recordedCommission = 0L
 
         for (tx in activePartnerTxs) {
             when (tx.type) {
                 TxType.PARTNER_SEND -> {
-                    totalGiven += tx.payAmountPaisa.coerceAtLeast(0L)
+                    val amt = tx.payAmountPaisa.coerceAtLeast(0L)
+                    totalGiven += amt
+                    if (tx.subType == "OPENING_BALANCE") {
+                        openingCarryForward += amt
+                    }
+                    recordedCommission += tx.commissionExpensePaisa.coerceAtLeast(0L)
                 }
                 TxType.PARTNER_RECEIVE -> {
-                    totalReceived += tx.receiveAmountPaisa.coerceAtLeast(0L)
+                    val amt = tx.receiveAmountPaisa.coerceAtLeast(0L)
+                    totalReceived += amt
+                    if (tx.subType == "OPENING_BALANCE") {
+                        openingCarryForward += amt
+                    }
                     recordedCommission += tx.commissionExpensePaisa.coerceAtLeast(0L)
                 }
             }
         }
 
-        val defaultComm = calculatePartnerClearingCommission(totalReceived)
-        val effectiveComm = if (recordedCommission > 0L) recordedCommission else defaultComm
+        val matchedTurnover = minOf(totalGiven, totalReceived)
+        val singleModeComm = calculatePartnerClearingCommission(matchedTurnover)
+        val effectiveComm = if (recordedCommission > 0L) recordedCommission else singleModeComm
         val netBalance = totalGiven - totalReceived
         val unsettledBalance = abs(netBalance)
 
         return PartnerCycleMetrics(
             totalGivenPaisa = totalGiven,
             totalReceivedPaisa = totalReceived,
+            openingCarryForwardPaisa = openingCarryForward,
+            matchedTurnoverPaisa = matchedTurnover,
             recordedCommissionPaisa = recordedCommission,
-            defaultClearCommissionPaisa = defaultComm,
             partnerCommissionPaisa = effectiveComm,
             netBalancePaisa = netBalance,
             unsettledBalancePaisa = unsettledBalance

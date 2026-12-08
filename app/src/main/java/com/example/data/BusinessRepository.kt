@@ -1649,8 +1649,9 @@ class BusinessRepository(
     }
 
     /**
-     * Clears all transactions for a partner, resets totals, balances, and commissions to 0,
-     * and records the single-mode settlement commission cleanly without affecting principal balances.
+     * Clears old transactions for a partner, carries forward any unsettled principal balance
+     * (without commission) as a single OPENING_BALANCE entry, resets commissions to 0,
+     * and records the single-mode settlement commission on Matched/Settled turnover.
      */
     suspend fun clearAndResetPartnerAccount(
         partner: Partner,
@@ -1680,16 +1681,47 @@ class BusinessRepository(
             val batch = db.batch()
             finalDeleteDocs.forEach { doc -> batch.delete(doc.reference) }
 
+            val net = snapshot.metrics.netBalancePaisa
+            val unsettled = snapshot.metrics.unsettledBalancePaisa
+            val newSent = if (net > 0L) unsettled else 0L
+            val newReceived = if (net < 0L) unsettled else 0L
+
             batch.update(
                 db.collection("partners").document(partner.id),
                 mapOf(
-                    "totalSentPaisa" to 0L,
-                    "totalReceivedPaisa" to 0L,
+                    "totalSentPaisa" to newSent,
+                    "totalReceivedPaisa" to newReceived,
                     "totalCommissionExpensePaisa" to 0L,
-                    "balancePaisa" to 0L,
+                    "balancePaisa" to net,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
+
+            if (unsettled > 0L) {
+                val carryTxId = "tx_open_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+                val carryKey = "open_${partner.id}_${snapshot.settledAtMillis}"
+                val isReceivable = net > 0L
+                val carryDraft = TxDraft(
+                    type = if (isReceivable) TxType.PARTNER_SEND else TxType.PARTNER_RECEIVE,
+                    subType = "OPENING_BALANCE",
+                    title = "পূর্বের জের (ক্যারি-ফরওয়ার্ড): ${partner.name}",
+                    partyName = partner.name,
+                    receiveAccountId = "",
+                    receiveAmountPaisa = if (!isReceivable) unsettled else 0L,
+                    payAccountId = "",
+                    payAmountPaisa = if (isReceivable) unsettled else 0L,
+                    commissionExpensePaisa = 0L,
+                    commissionIncomePaisa = 0L,
+                    idempotencyKey = carryKey,
+                    note = "নিষ্পত্তি (${snapshot.receiptId}) পরবর্তী ক্যারি-ফরওয়ার্ড বাকি (কমিশন ছাড়া)",
+                    businessDateMillis = snapshot.settledAtMillis,
+                    partnerId = partner.id
+                )
+                batch.set(
+                    db.collection("transactions").document(carryTxId),
+                    buildTransactionMap(carryDraft, carryKey, uid, "Owner", uid)
+                )
+            }
 
             if (snapshot.metrics.partnerCommissionPaisa > 0L) {
                 val commTxId = "tx_pcomm_${UUID.randomUUID().toString().replace("-", "").take(14)}"
@@ -1706,7 +1738,7 @@ class BusinessRepository(
                     commissionExpensePaisa = snapshot.metrics.partnerCommissionPaisa,
                     commissionIncomePaisa = 0L,
                     idempotencyKey = commKey,
-                    note = "নিষ্পত্তি রিসিপ্ট (${snapshot.receiptId}) • ক্লিয়ার্ড: ${snapshot.metrics.totalReceivedPaisa / 100.0} টাকা",
+                    note = "নিষ্পত্তি রিসিপ্ট (${snapshot.receiptId}) • নিষ্পত্তিকৃত টার্নওভার: ${snapshot.metrics.matchedTurnoverPaisa / 100.0} টাকা",
                     businessDateMillis = snapshot.settledAtMillis,
                     partnerId = ""
                 )
@@ -1724,7 +1756,7 @@ class BusinessRepository(
                     "actorUid" to uid,
                     "actorEmail" to email,
                     "targetId" to partner.id,
-                    "summary" to "${partner.name} হিসাব ক্লিয়ার ও রিসেট (${snapshot.receiptId}): ক্লিয়ার্ড ${snapshot.metrics.totalReceivedPaisa / 100.0}৳, কমিশন ${snapshot.metrics.partnerCommissionPaisa / 100.0}৳",
+                    "summary" to "${partner.name} হিসাব ক্লিয়ার ও রিসেট (${snapshot.receiptId}): নিষ্পত্তিকৃত ${snapshot.metrics.matchedTurnoverPaisa / 100.0}৳, কমিশন ${snapshot.metrics.partnerCommissionPaisa / 100.0}৳, ক্যারি-ফরওয়ার্ড ${unsettled / 100.0}৳",
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )

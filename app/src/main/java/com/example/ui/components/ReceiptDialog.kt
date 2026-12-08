@@ -443,6 +443,7 @@ private fun ReceiptCircularStamp(
 fun PartnerSettlementReceiptDialog(
     snapshot: PartnerSettlementSnapshot,
     accountMap: Map<String, Account>,
+    generatedPdfFileName: String? = null,
     onDismiss: () -> Unit,
     onNotify: (String) -> Unit
 ) {
@@ -582,10 +583,11 @@ fun PartnerSettlementReceiptDialog(
 
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             ReceiptRow("মোট টাকা দিলাম (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalGivenPaisa))
-                            ReceiptRow("মোট গ্রহণ / নিষ্পত্তি (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalReceivedPaisa))
-                            ReceiptRow("একক পার্টনার কমিশন (৫৳/১০০০৳)", MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa))
+                            ReceiptRow("মোট গ্রহণ করলাম (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalReceivedPaisa))
+                            ReceiptRow("নিষ্পত্তিকৃত টার্নওভার (Matched)", MoneyUtils.formatBdtFixedDecimals(m.matchedTurnoverPaisa))
+                            ReceiptRow("একক কমিশন (৫৳/১০০০৳ • 0.5%)", MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa))
                             ReceiptRow(
-                                "নিষ্পত্তি পূর্ব আসল ব্যালেন্স",
+                                "ক্যারি-ফরওয়ার্ড বাকি (কমিশন ছাড়া)",
                                 "${MoneyUtils.formatBdtFixedDecimals(m.unsettledBalancePaisa)} ($netDirectionLabel)"
                             )
                         }
@@ -662,7 +664,11 @@ fun PartnerSettlementReceiptDialog(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = "পার্টনার হিসাব ক্লিয়ার ও রিসেট সম্পন্ন (ব্যালেন্স ও কমিশন ৳০ করা হয়েছে)",
+                                    text = if (m.unsettledBalancePaisa > 0L) {
+                                        "নিষ্পত্তি সম্পন্ন • ${MoneyUtils.formatBdtFixedDecimals(m.unsettledBalancePaisa)} বাকি কমিশন ছাড়া ক্যারি-ফরওয়ার্ড হয়েছে"
+                                    } else {
+                                        "পার্টনার হিসাব ক্লিয়ার ও রিসেট সম্পন্ন (ব্যালেন্স ও কমিশন ৳০ করা হয়েছে)"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFF475569),
                                     fontWeight = FontWeight.SemiBold
@@ -677,6 +683,15 @@ fun PartnerSettlementReceiptDialog(
                             ReceiptCircularStamp(text = "SETTLED", isCancelled = false)
                         }
                     }
+                }
+
+                if (!generatedPdfFileName.isNullOrBlank()) {
+                    Text(
+                        text = "স্বয়ংক্রিয় PDF রিসিপ্ট প্রস্তুত ($generatedPdfFileName) — নিচে সেভ বা শেয়ার করুন।",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF065F46),
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
 
                 // Export Actions: PDF সেভ & শেয়ার PDF (+ Print)

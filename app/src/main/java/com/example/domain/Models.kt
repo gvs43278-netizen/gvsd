@@ -196,8 +196,9 @@ data class Partner(
 data class PartnerCycleMetrics(
     val totalGivenPaisa: Long = 0L,
     val totalReceivedPaisa: Long = 0L,
+    val openingCarryForwardPaisa: Long = 0L,
+    val matchedTurnoverPaisa: Long = 0L,
     val recordedCommissionPaisa: Long = 0L,
-    val defaultClearCommissionPaisa: Long = 0L,
     val partnerCommissionPaisa: Long = 0L,
     val netBalancePaisa: Long = 0L,
     val unsettledBalancePaisa: Long = 0L
