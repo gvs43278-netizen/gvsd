@@ -609,3 +609,83 @@ test("Partner Clear & Reset: Owner can delete partner transactions and update ba
     })
   );
 });
+
+test("Transactions with valid commissionAccountId succeed and oversized commissionAccountId fails", async () => {
+  await seedVerifiedOwnerAndAccounts();
+  const db = ownerDb();
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    db.collection("transactions").doc("tx_comm_acc_ok").set({
+      type: "CUSTOMER_TX",
+      subType: "",
+      title: "গ্রাহক: রফিক",
+      partyName: "রফিক",
+      phone: "",
+      receiveAccountId: "bkash_1",
+      receiveAmountPaisa: 100000,
+      payAccountId: "cash",
+      payAmountPaisa: 100000,
+      commissionIncomePaisa: 2000,
+      commissionAccountId: "cash",
+      commissionExpensePaisa: 0,
+      expenseAmountPaisa: 0,
+      interestIncomePaisa: 0,
+      interestExpensePaisa: 0,
+      capitalDeltaPaisa: 0,
+      externalTxId: "",
+      idempotencyKey: "req_comm_ok",
+      note: "",
+      businessDateMillis: Date.now() - 1000,
+      partnerId: "",
+      loanId: "",
+      operatorName: "",
+      submittedByUid: OWNER_UID,
+      submittedByName: "Owner",
+      approvedByUid: OWNER_UID,
+      reversed: false,
+      reversedByTxId: "",
+      reversalOfTxId: "",
+      reversalReason: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    db.collection("transactions").doc("tx_comm_acc_bad").set({
+      type: "CUSTOMER_TX",
+      subType: "",
+      title: "গ্রাহক: রফিক",
+      partyName: "রফিক",
+      phone: "",
+      receiveAccountId: "bkash_1",
+      receiveAmountPaisa: 100000,
+      payAccountId: "cash",
+      payAmountPaisa: 100000,
+      commissionIncomePaisa: 2000,
+      commissionAccountId: "x".repeat(65),
+      commissionExpensePaisa: 0,
+      expenseAmountPaisa: 0,
+      interestIncomePaisa: 0,
+      interestExpensePaisa: 0,
+      capitalDeltaPaisa: 0,
+      externalTxId: "",
+      idempotencyKey: "req_comm_bad",
+      note: "",
+      businessDateMillis: Date.now() - 1000,
+      partnerId: "",
+      loanId: "",
+      operatorName: "",
+      submittedByUid: OWNER_UID,
+      submittedByName: "Owner",
+      approvedByUid: OWNER_UID,
+      reversed: false,
+      reversedByTxId: "",
+      reversalOfTxId: "",
+      reversalReason: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});

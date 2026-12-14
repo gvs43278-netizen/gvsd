@@ -422,6 +422,26 @@ class BusinessViewModel(
         }
     }
 
+    fun createCustomAccount(
+        name: String,
+        category: String,
+        lastFourDigits: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.createCustomAccount(name, category, lastFourDigits)
+            _isBusy.value = false
+            res.onSuccess {
+                _events.emit("নতুন অ্যাকাউন্ট সফলভাবে যোগ হয়েছে।")
+                onSuccess()
+            }.onFailure { err ->
+                if (isQuotaExceededError(err)) _quotaExceededWarning.value = true
+                _events.emit(toBengaliFirestoreMessage(err))
+            }
+        }
+    }
+
     fun buildBackupJson(): String {
         val accs = (accountsState.value as? UiState.Success)?.data ?: emptyList()
         val parts = (partnersState.value as? UiState.Success)?.data ?: emptyList()

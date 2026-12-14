@@ -1,11 +1,13 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,12 +23,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -112,6 +124,14 @@ fun PartnersScreen(
         }
     }
 
+    val activePartners = remember(partners) {
+        partners.filter { it.netBalancePaisa != 0L }
+            .sortedByDescending { kotlin.math.abs(it.netBalancePaisa) }
+    }
+    val settledPartners = remember(partners) {
+        partners.filter { it.netBalancePaisa == 0L }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -120,122 +140,107 @@ fun PartnersScreen(
         item {
             Text("পার্টনার ম্যানেজমেন্ট", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                "নামের ওপর ট্যাপ করে পূর্ণাঙ্গ হিসাব বিবরণী দেখুন এবং ছবিতে ট্যাপ করে প্রোফাইল ছবি যোগ বা পরিবর্তন করুন।",
+                "নামের ওপর ট্যাপ করে পূর্ণাঙ্গ হিসাব বিবরণী দেখুন এবং ওপরের ডানদিকের ⋮ মেনু থেকে লেনদেন, ছবি বা শেয়ার পরিচালনা করুন।",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
-        items(partners, key = { it.id }) { partner ->
-            Card(
-                modifier = Modifier.fillMaxWidth().testTag("partner_card_${partner.id}"),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PersonInitialAvatar(
-                            name = partner.name,
-                            photoBitmap = partnerPhotos[partner.id],
-                            size = 48.dp,
-                            showCameraBadge = true,
-                            onClick = {
-                                photoTargetPartnerId = partner.id
-                                AppLockGuard.suppressNextLock()
-                                partnerPhotoLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            modifier = Modifier.testTag("partner_avatar_${partner.id}")
+        if (activePartners.isNotEmpty()) {
+            item {
+                Text(
+                    text = "সক্রিয় / বকেয়া পার্টনার (${MoneyUtils.toBengaliDigits(activePartners.size.toString())})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            items(activePartners, key = { it.id }) { partner ->
+                PartnerSummaryCard(
+                    partner = partner,
+                    photoBitmap = partnerPhotos[partner.id],
+                    onPickPhoto = {
+                        photoTargetPartnerId = partner.id
+                        AppLockGuard.suppressNextLock()
+                        partnerPhotoLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
-                        Spacer(Modifier.width(12.dp))
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .testTag("partner_name_${partner.id}")
-                                .clickable { onOpenPartnerLedger(partner) }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = partner.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "হিসাব বিবরণী",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                    },
+                    onOpenLedger = { onOpenPartnerLedger(partner) },
+                    onSendMoney = {
+                        activePartner = partner
+                        isSending = true
+                    },
+                    onReceiveMoney = {
+                        activePartner = partner
+                        isSending = false
+                    },
+                    onShareSummary = {
+                        val statusText = when {
+                            partner.netBalancePaisa > 0L -> "পাওনা ${MoneyUtils.formatBdt(partner.netBalancePaisa)}"
+                            partner.netBalancePaisa < 0L -> "দেনা ${MoneyUtils.formatBdt(-partner.netBalancePaisa)}"
+                            else -> "হিসাব সমান • ৳০"
                         }
-                        Spacer(Modifier.width(8.dp))
-                        StatusChip(
-                            label = if (partner.netBalancePaisa >= 0) "পাওনা ${MoneyUtils.formatBdt(partner.netBalancePaisa)}"
-                            else "দেনা ${MoneyUtils.formatBdt(-partner.netBalancePaisa)}",
-                            color = if (partner.netBalancePaisa >= 0) ProfitGreen else LossRed
+                        val shareText = "${partner.name} - পার্টনার হিসাব\nমোট পাঠানো: ${MoneyUtils.formatBdt(partner.totalSentPaisa)}\nমোট গ্রহণ: ${MoneyUtils.formatBdt(partner.totalReceivedPaisa)}\nঅবস্থা: $statusText\n— Business Manager Pro"
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        try {
+                            AppLockGuard.suppressNextLock()
+                            context.startActivity(Intent.createChooser(intent, "পার্টনার হিসাব শেয়ার করুন"))
+                        } catch (_: Exception) {
+                            onNotify("শেয়ার করার অ্যাপ পাওয়া যায়নি।")
+                        }
+                    }
+                )
+            }
+        }
+
+        if (settledPartners.isNotEmpty()) {
+            item {
+                Text(
+                    text = "নিষ্পত্তিকৃত / সমান পার্টনার (${MoneyUtils.toBengaliDigits(settledPartners.size.toString())})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = if (activePartners.isNotEmpty()) 4.dp else 0.dp)
+                )
+            }
+            items(settledPartners, key = { it.id }) { partner ->
+                PartnerSummaryCard(
+                    partner = partner,
+                    photoBitmap = partnerPhotos[partner.id],
+                    onPickPhoto = {
+                        photoTargetPartnerId = partner.id
+                        AppLockGuard.suppressNextLock()
+                        partnerPhotoLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
+                    },
+                    onOpenLedger = { onOpenPartnerLedger(partner) },
+                    onSendMoney = {
+                        activePartner = partner
+                        isSending = true
+                    },
+                    onReceiveMoney = {
+                        activePartner = partner
+                        isSending = false
+                    },
+                    onShareSummary = {
+                        val shareText = "${partner.name} - পার্টনার হিসাব\nমোট পাঠানো: ${MoneyUtils.formatBdt(partner.totalSentPaisa)}\nমোট গ্রহণ: ${MoneyUtils.formatBdt(partner.totalReceivedPaisa)}\nঅবস্থা: হিসাব সমান • ৳০\n— Business Manager Pro"
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, shareText)
+                        }
+                        try {
+                            AppLockGuard.suppressNextLock()
+                            context.startActivity(Intent.createChooser(intent, "পার্টনার হিসাব শেয়ার করুন"))
+                        } catch (_: Exception) {
+                            onNotify("শেয়ার করার অ্যাপ পাওয়া যায়নি।")
+                        }
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "পাঠানো: ${MoneyUtils.formatBdt(partner.totalSentPaisa)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            "গ্রহণ: ${MoneyUtils.formatBdt(partner.totalReceivedPaisa)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                activePartner = partner
-                                isSending = true
-                            },
-                            modifier = Modifier.weight(1f).testTag("partner_send_${partner.id}")
-                        ) { Text("টাকা পাঠান") }
-
-                        OutlinedButton(
-                            onClick = {
-                                activePartner = partner
-                                isSending = false
-                            },
-                            modifier = Modifier.weight(1f).testTag("partner_receive_${partner.id}")
-                        ) { Text("টাকা গ্রহণ") }
-                    }
-
-                    OutlinedButton(
-                        onClick = { onOpenPartnerLedger(partner) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("partner_ledger_btn_${partner.id}")
-                    ) {
-                        Text("লেনদেনের হিসাব (Ledger)")
-                    }
-                }
+                )
             }
         }
     }
@@ -251,6 +256,168 @@ fun PartnersScreen(
                 onSubmitTx(draft) { activePartner = null }
             }
         )
+    }
+}
+
+@Composable
+private fun PartnerSummaryCard(
+    partner: Partner,
+    photoBitmap: ImageBitmap?,
+    onPickPhoto: () -> Unit,
+    onOpenLedger: () -> Unit,
+    onSendMoney: () -> Unit,
+    onReceiveMoney: () -> Unit,
+    onShareSummary: () -> Unit
+) {
+    var menuExpanded by remember(partner.id) { mutableStateOf(false) }
+    val statusLabel = when {
+        partner.netBalancePaisa > 0L -> "পাওনা ${MoneyUtils.formatBdt(partner.netBalancePaisa)}"
+        partner.netBalancePaisa < 0L -> "দেনা ${MoneyUtils.formatBdt(-partner.netBalancePaisa)}"
+        else -> "হিসাব সমান • ৳০"
+    }
+    val statusColor = when {
+        partner.netBalancePaisa > 0L -> ProfitGreen
+        partner.netBalancePaisa < 0L -> LossRed
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpenLedger() }
+            .testTag("partner_card_${partner.id}"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PersonInitialAvatar(
+                    name = partner.name,
+                    photoBitmap = photoBitmap,
+                    size = 48.dp,
+                    showCameraBadge = true,
+                    onClick = onPickPhoto,
+                    modifier = Modifier.testTag("partner_avatar_${partner.id}")
+                )
+                Spacer(Modifier.width(12.dp))
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("partner_name_${partner.id}")
+                        .clickable { onOpenLedger() }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = partner.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "হিসাব বিবরণী",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                StatusChip(label = statusLabel, color = statusColor)
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("partner_menu_${partner.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "অপশন মেনু",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("টাকা পাঠান") },
+                            leadingIcon = { Icon(Icons.Filled.ArrowUpward, contentDescription = null, tint = LossRed) },
+                            onClick = {
+                                menuExpanded = false
+                                onSendMoney()
+                            },
+                            modifier = Modifier.testTag("partner_send_${partner.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("টাকা গ্রহণ") },
+                            leadingIcon = { Icon(Icons.Filled.ArrowDownward, contentDescription = null, tint = ProfitGreen) },
+                            onClick = {
+                                menuExpanded = false
+                                onReceiveMoney()
+                            },
+                            modifier = Modifier.testTag("partner_receive_${partner.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("লেনদেনের হিসাব (Ledger)") },
+                            leadingIcon = { Icon(Icons.Filled.ReceiptLong, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenLedger()
+                            },
+                            modifier = Modifier.testTag("partner_ledger_btn_${partner.id}")
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("প্রোফাইল ছবি পরিবর্তন") },
+                            leadingIcon = { Icon(Icons.Filled.PhotoCamera, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onPickPhoto()
+                            },
+                            modifier = Modifier.testTag("partner_change_photo_${partner.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("হিসাব শেয়ার করুন") },
+                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onShareSummary()
+                            },
+                            modifier = Modifier.testTag("partner_share_${partner.id}")
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "পাঠানো: ${MoneyUtils.formatBdt(partner.totalSentPaisa)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    "গ্রহণ: ${MoneyUtils.formatBdt(partner.totalReceivedPaisa)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
     }
 }
 

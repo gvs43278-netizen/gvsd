@@ -83,6 +83,7 @@ object BackupRestoreManager {
                         put("payAccountId", tx.payAccountId)
                         put("payAmountPaisa", tx.payAmountPaisa)
                         put("commissionIncomePaisa", tx.commissionIncomePaisa)
+                        put("commissionAccountId", tx.commissionAccountId)
                         put("commissionExpensePaisa", tx.commissionExpensePaisa)
                         put("expenseAmountPaisa", tx.expenseAmountPaisa)
                         put("interestIncomePaisa", tx.interestIncomePaisa)
@@ -169,8 +170,8 @@ object BackupRestoreManager {
             for (i in 0 until accountsJson.length()) {
                 val obj = accountsJson.getJSONObject(i)
                 val id = obj.getString("id")
-                if (id !in expectedAccountIds) {
-                    return Result.failure(IllegalArgumentException("অবৈধ অ্যাকাউন্ট আইডি পাওয়া গেছে: $id"))
+                if (id.isBlank()) {
+                    return Result.failure(IllegalArgumentException("অবৈধ অ্যাকাউন্ট আইডি পাওয়া গেছে।"))
                 }
                 parsedAccounts.add(
                     Account(
@@ -183,8 +184,8 @@ object BackupRestoreManager {
                     )
                 )
             }
-            if (parsedAccounts.map { it.id }.toSet() != expectedAccountIds) {
-                return Result.failure(IllegalArgumentException("অসম্পূর্ণ ব্যাকআপ: ১১টি অ্যাকাউন্টের সম্পূর্ণ তালিকা নেই।"))
+            if (!parsedAccounts.map { it.id }.toSet().containsAll(expectedAccountIds)) {
+                return Result.failure(IllegalArgumentException("অসম্পূর্ণ ব্যাকআপ: ১১টি মূল অ্যাকাউন্টের সম্পূর্ণ তালিকা নেই।"))
             }
 
             val parsedPartners = mutableListOf<Partner>()
@@ -228,6 +229,7 @@ object BackupRestoreManager {
                         payAccountId = obj.optString("payAccountId", ""),
                         payAmountPaisa = obj.optLong("payAmountPaisa", 0L),
                         commissionIncomePaisa = obj.optLong("commissionIncomePaisa", 0L),
+                        commissionAccountId = obj.optString("commissionAccountId", ""),
                         commissionExpensePaisa = obj.optLong("commissionExpensePaisa", 0L),
                         expenseAmountPaisa = obj.optLong("expenseAmountPaisa", 0L),
                         interestIncomePaisa = obj.optLong("interestIncomePaisa", 0L),
@@ -396,6 +398,7 @@ object BackupRestoreManager {
                             "payAccountId" to tx.payAccountId,
                             "payAmountPaisa" to tx.payAmountPaisa,
                             "commissionIncomePaisa" to tx.commissionIncomePaisa,
+                            "commissionAccountId" to tx.commissionAccountId,
                             "commissionExpensePaisa" to tx.commissionExpensePaisa,
                             "expenseAmountPaisa" to tx.expenseAmountPaisa,
                             "interestIncomePaisa" to tx.interestIncomePaisa,

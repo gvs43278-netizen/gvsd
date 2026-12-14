@@ -532,6 +532,7 @@ fun AuthenticatedAppShell(
                                         accounts = accounts,
                                         transactions = transactions,
                                         isOwner = isOwner,
+                                        isBusy = isBusy,
                                         selectedAccountId = selectedAccountId,
                                         onSelectAccount = { selectedAccountId = it },
                                         onOpenBalanceAdd = { openTxMode(TxFormMode.BALANCE_ADD) },
@@ -541,6 +542,9 @@ fun AuthenticatedAppShell(
                                             historyAccountFilter = accId
                                             historyFilterKey++
                                             navigateTo(AppDestination.HISTORY)
+                                        },
+                                        onCreateCustomAccount = { name, category, lastFour, onDone ->
+                                            viewModel.createCustomAccount(name, category, lastFour, onDone)
                                         },
                                         onNotify = { msg ->
                                             uiScope.launch { snackbarHostState.showSnackbar(msg) }

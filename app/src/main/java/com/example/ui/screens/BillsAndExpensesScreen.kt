@@ -54,6 +54,7 @@ fun BillsScreen(
     var payAccId by remember { mutableStateOf(BusinessConstants.ACC_BKASH_1) }
     var payAmountText by remember { mutableStateOf("") }
     var commissionText by remember { mutableStateOf("") }
+    var commissionAccId by remember(accounts) { mutableStateOf(BusinessConstants.ACC_CASH) }
     var externalTxId by remember { mutableStateOf("") }
     var dateMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var note by remember { mutableStateOf("") }
@@ -133,7 +134,18 @@ fun BillsScreen(
             BdtAmountField(
                 value = commissionText,
                 onValueChange = { commissionText = it },
-                label = "কমিশন আয় (ঐচ্ছিক)"
+                label = "কমিশন আয় (ঐচ্ছিক)",
+                testTag = "bill_commission_amount"
+            )
+        }
+        item {
+            AccountPickerField(
+                label = "কমিশন জমা অ্যাকাউন্ট (+)",
+                accounts = accounts,
+                selectedAccountId = commissionAccId,
+                onAccountSelected = { commissionAccId = it.id },
+                showBalance = true,
+                testTag = "bill_commission_account"
             )
         }
         item { DatePickerField(label = "তারিখ", dateMillis = dateMillis, onDateSelected = { dateMillis = it }) }
@@ -183,6 +195,7 @@ fun BillsScreen(
                         payAccountId = payAccId,
                         payAmountPaisa = payPaisa,
                         commissionIncomePaisa = commPaisa,
+                        commissionAccountId = if (commPaisa > 0L) commissionAccId else "",
                         externalTxId = externalTxId.trim(),
                         idempotencyKey = UUID.randomUUID().toString(),
                         note = note.trim(),

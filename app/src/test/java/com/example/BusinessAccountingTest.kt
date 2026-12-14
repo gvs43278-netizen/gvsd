@@ -494,5 +494,52 @@ class BusinessAccountingTest {
         assertEquals(9_573_000L, m2End.matchedTurnoverPaisa)
         assertEquals(47_865L, m2End.partnerCommissionPaisa) // 478.65 BDT on 95,730 BDT
         assertEquals(0L, m2End.unsettledBalancePaisa)
+        assertEquals(0L, m2End.netBalancePaisa)
+    }
+
+    @Test
+    fun `commissionAccountId persists across receipt generation and backup json roundtrip with custom accounts`() {
+        val customAccount = Account(
+            id = "custom_dutch_bangla",
+            name = "Dutch-Bangla",
+            category = "BANK",
+            lastFourDigits = "1122",
+            balancePaisa = 250_000L,
+            sortOrder = 51
+        )
+        val accounts = BusinessConstants.DEFAULT_ACCOUNTS + customAccount
+        val accountMap = accounts.associateBy { it.id }
+
+        val txWithCommTarget = LedgerTransaction(
+            id = "tx_comm_target_1",
+            type = TxType.CUSTOMER_TX,
+            title = "গ্রাহক: করিম",
+            partyName = "করিম",
+            receiveAccountId = BusinessConstants.ACC_BKASH_1,
+            receiveAmountPaisa = 100_000L,
+            payAccountId = BusinessConstants.ACC_CASH,
+            payAmountPaisa = 100_000L,
+            commissionIncomePaisa = 2_000L,
+            commissionAccountId = customAccount.id,
+            businessDateMillis = 1_700_000_000_000L
+        )
+
+        val receipt = ReportExporter.buildReceiptFromTransaction(txWithCommTarget, accountMap)
+        assertTrue(
+            receipt.extraLines.any { (k, v) ->
+                k == "কমিশন জমা অ্যাকাউন্ট" && v.contains("Dutch-Bangla")
+            }
+        )
+
+        val backupJson = BackupRestoreManager.buildBackupJson(
+            accounts = accounts,
+            partners = BusinessConstants.DEFAULT_PARTNERS,
+            transactions = listOf(txWithCommTarget),
+            loans = emptyList(),
+            employees = emptyList()
+        )
+        val parsed = BackupRestoreManager.validateAndParseBackupJson(backupJson).getOrThrow()
+        assertEquals(12, parsed.accounts.size)
+        assertEquals(customAccount.id, parsed.transactions.first().commissionAccountId)
     }
 }

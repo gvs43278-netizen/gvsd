@@ -99,6 +99,7 @@ service cloud.firestore {
              data.payAccountId is string && data.payAccountId.size() <= 60 &&
              data.payAmountPaisa is int && data.payAmountPaisa >= 0 &&
              data.commissionIncomePaisa is int && data.commissionIncomePaisa >= 0 &&
+             (!('commissionAccountId' in data) || (data.commissionAccountId is string && data.commissionAccountId.size() <= 60)) &&
              data.commissionExpensePaisa is int && data.commissionExpensePaisa >= 0 &&
              data.expenseAmountPaisa is int && data.expenseAmountPaisa >= 0 &&
              data.interestIncomePaisa is int && data.interestIncomePaisa >= 0 &&
@@ -286,7 +287,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'type', 'subType', 'title', 'partyName', 'phone',
                          'receiveAccountId', 'receiveAmountPaisa', 'payAccountId', 'payAmountPaisa',
-                         'commissionIncomePaisa', 'commissionExpensePaisa', 'expenseAmountPaisa',
+                         'commissionIncomePaisa', 'commissionAccountId', 'commissionExpensePaisa', 'expenseAmountPaisa',
                          'interestIncomePaisa', 'interestExpensePaisa', 'capitalDeltaPaisa',
                          'externalTxId', 'idempotencyKey', 'note', 'businessDateMillis',
                          'partnerId', 'loanId', 'operatorName',
@@ -330,7 +331,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'status', 'type', 'subType', 'title', 'partyName', 'phone',
                          'receiveAccountId', 'receiveAmountPaisa', 'payAccountId', 'payAmountPaisa',
-                         'commissionIncomePaisa', 'commissionExpensePaisa', 'expenseAmountPaisa',
+                         'commissionIncomePaisa', 'commissionAccountId', 'commissionExpensePaisa', 'expenseAmountPaisa',
                          'interestIncomePaisa', 'interestExpensePaisa', 'capitalDeltaPaisa',
                          'externalTxId', 'idempotencyKey', 'note', 'businessDateMillis',
                          'partnerId', 'loanId', 'operatorName',

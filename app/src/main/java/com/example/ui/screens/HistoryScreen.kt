@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,8 +24,10 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -33,8 +36,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +46,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -51,15 +55,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.AppLockGuard
 import com.example.data.ReportExporter
 import com.example.domain.Account
 import com.example.domain.AccountingEngine
 import com.example.domain.AuditLog
 import com.example.domain.BalanceAddSource
 import com.example.domain.BalanceWithdrawReason
+import com.example.domain.BusinessConstants
 import com.example.domain.LedgerTransaction
 import com.example.domain.MoneyUtils
 import com.example.domain.Partner
@@ -83,6 +90,25 @@ enum class HistoryDateFilter(val labelBn: String) {
     CUSTOM("কাস্টম")
 }
 
+enum class HistoryCategoryFilter(val labelBn: String) {
+    ALL("সব ধরন"),
+    ACCOUNT_TRANSFER("অ্যাকাউন্ট ও ট্রান্সফার"),
+    PARTNER("পার্টনার"),
+    LOAN("লোন"),
+    COMMISSION("কমিশন"),
+    RECHARGE_BILL_EXPENSE("রিচার্জ / বিল / খরচ"),
+    REVERSAL_EDIT("রিভার্সাল / সম্পাদনা")
+}
+
+enum class AuditLogFilter(val labelBn: String) {
+    ALL("সব"),
+    EDIT("সম্পাদনা"),
+    REVERSAL("রিভার্সাল"),
+    LOAN("লোন"),
+    PARTNER("পার্টনার"),
+    ACCOUNT("অ্যাকাউন্ট")
+}
+
 @Composable
 fun HistoryScreen(
     transactions: List<LedgerTransaction>,
@@ -96,6 +122,7 @@ fun HistoryScreen(
     onEditTx: (LedgerTransaction, TxDraft, String, () -> Unit) -> Unit = { _, _, _, _ -> },
     onNotify: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     var showAuditLogs by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedAccountId by remember(initialAccountFilter, filterRequestKey) {
@@ -103,8 +130,12 @@ fun HistoryScreen(
     }
     var accountMenuExpanded by remember { mutableStateOf(false) }
     var dateFilter by remember { mutableStateOf(HistoryDateFilter.ALL) }
+    var categoryFilter by remember { mutableStateOf(HistoryCategoryFilter.ALL) }
     var customStartMillis by remember { mutableLongStateOf(MoneyUtils.startOfMonthMillis()) }
     var customEndMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    var auditSearchQuery by remember { mutableStateOf("") }
+    var auditFilter by remember { mutableStateOf(AuditLogFilter.ALL) }
 
     var reverseTarget by remember { mutableStateOf<LedgerTransaction?>(null) }
     var reverseReason by remember { mutableStateOf("") }
@@ -118,8 +149,10 @@ fun HistoryScreen(
         searchQuery,
         selectedAccountId,
         dateFilter,
+        categoryFilter,
         customStartMillis,
-        customEndMillis
+        customEndMillis,
+        accountMap
     ) {
         val now = System.currentTimeMillis()
         val (rangeStart, rangeEnd) = when (dateFilter) {
@@ -138,24 +171,86 @@ fun HistoryScreen(
         transactions.filter { tx ->
             val matchesAccount = selectedAccountId == null ||
                 tx.receiveAccountId == selectedAccountId ||
-                tx.payAccountId == selectedAccountId
+                tx.payAccountId == selectedAccountId ||
+                (tx.commissionIncomePaisa > 0L && tx.commissionAccountId == selectedAccountId)
 
             val matchesDate = rangeStart == null || rangeEnd == null ||
                 (tx.businessDateMillis in rangeStart..rangeEnd)
 
+            val matchesCategory = when (categoryFilter) {
+                HistoryCategoryFilter.ALL -> true
+                HistoryCategoryFilter.ACCOUNT_TRANSFER ->
+                    tx.type == TxType.BALANCE_ADD ||
+                        tx.type == TxType.BALANCE_WITHDRAW ||
+                        tx.type == TxType.INTERNAL_TRANSFER ||
+                        tx.type == TxType.CUSTOMER_TX
+                HistoryCategoryFilter.PARTNER ->
+                    tx.type == TxType.PARTNER_SEND ||
+                        tx.type == TxType.PARTNER_RECEIVE ||
+                        tx.subType == "PARTNER_SETTLEMENT_COMMISSION" ||
+                        tx.subType == "PARTNER_MATCHED_COMMISSION"
+                HistoryCategoryFilter.LOAN ->
+                    tx.type == TxType.LOAN_DISBURSE || tx.type == TxType.LOAN_REPAYMENT
+                HistoryCategoryFilter.COMMISSION ->
+                    tx.commissionIncomePaisa > 0L ||
+                        tx.commissionExpensePaisa > 0L ||
+                        tx.subType == "PARTNER_SETTLEMENT_COMMISSION" ||
+                        tx.subType == "PARTNER_MATCHED_COMMISSION"
+                HistoryCategoryFilter.RECHARGE_BILL_EXPENSE ->
+                    tx.type == TxType.MOBILE_RECHARGE ||
+                        tx.type == TxType.BILL_PAYMENT ||
+                        tx.type == TxType.SHOP_EXPENSE
+                HistoryCategoryFilter.REVERSAL_EDIT ->
+                    tx.reversed || tx.type == TxType.REVERSAL || tx.subType == "SAFE_EDIT"
+            }
+
+            val recAccName = accountMap[tx.receiveAccountId]?.displayName?.lowercase().orEmpty()
+            val payAccName = accountMap[tx.payAccountId]?.displayName?.lowercase().orEmpty()
+            val commAccName = accountMap[tx.commissionAccountId]?.displayName?.lowercase().orEmpty()
+            val typeLabel = AccountingEngine.txTypeLabelBn(tx.type).lowercase()
             val matchesQuery = q.isEmpty() ||
                 tx.title.lowercase().contains(q) ||
                 tx.partyName.lowercase().contains(q) ||
                 tx.note.lowercase().contains(q) ||
                 tx.externalTxId.lowercase().contains(q) ||
                 tx.phone.lowercase().contains(q) ||
-                tx.submittedByName.lowercase().contains(q)
+                tx.submittedByName.lowercase().contains(q) ||
+                tx.reversalReason.lowercase().contains(q) ||
+                tx.operatorName.lowercase().contains(q) ||
+                recAccName.contains(q) ||
+                payAccName.contains(q) ||
+                commAccName.contains(q) ||
+                typeLabel.contains(q)
 
-            matchesAccount && matchesDate && matchesQuery
+            matchesAccount && matchesDate && matchesCategory && matchesQuery
         }
     }
 
-    val hasActiveFilter = selectedAccountId != null || dateFilter != HistoryDateFilter.ALL || searchQuery.isNotBlank()
+    val filteredAuditLogs = remember(auditLogs, auditSearchQuery, auditFilter) {
+        val aq = auditSearchQuery.trim().lowercase()
+        auditLogs.filter { log ->
+            val act = log.action.uppercase()
+            val matchesType = when (auditFilter) {
+                AuditLogFilter.ALL -> true
+                AuditLogFilter.EDIT -> act.contains("EDIT")
+                AuditLogFilter.REVERSAL -> act.contains("REVERSAL") || act.contains("CANCEL")
+                AuditLogFilter.LOAN -> act.contains("LOAN")
+                AuditLogFilter.PARTNER -> act.contains("PARTNER")
+                AuditLogFilter.ACCOUNT -> act.contains("ACCOUNT") || act.contains("BALANCE") || act.contains("TX")
+            }
+            val matchesQuery = aq.isEmpty() ||
+                log.summary.lowercase().contains(aq) ||
+                log.action.lowercase().contains(aq) ||
+                log.actorEmail.lowercase().contains(aq) ||
+                log.targetId.lowercase().contains(aq)
+            matchesType && matchesQuery
+        }
+    }
+
+    val hasActiveFilter = selectedAccountId != null ||
+        dateFilter != HistoryDateFilter.ALL ||
+        categoryFilter != HistoryCategoryFilter.ALL ||
+        searchQuery.isNotBlank()
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -173,7 +268,7 @@ fun HistoryScreen(
             FilterChip(
                 selected = showAuditLogs,
                 onClick = { showAuditLogs = true },
-                label = { Text("Audit Log (${MoneyUtils.toBengaliDigits(auditLogs.size.toString())})") },
+                label = { Text("Audit Log (${MoneyUtils.toBengaliDigits(filteredAuditLogs.size.toString())})") },
                 modifier = Modifier.testTag("history_tab_audit")
             )
         }
@@ -190,7 +285,7 @@ fun HistoryScreen(
                         }
                     }
                 },
-                label = { Text("খুঁজুন (নাম, নোট, মোবাইল, TrxID)") },
+                label = { Text("খুঁজুন (নাম, অ্যাকাউন্ট, নোট, TrxID)") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -203,7 +298,7 @@ fun HistoryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 HistoryDateFilter.entries.forEach { option ->
@@ -212,6 +307,24 @@ fun HistoryScreen(
                         onClick = { dateFilter = option },
                         label = { Text(option.labelBn) },
                         modifier = Modifier.testTag("history_date_${option.name.lowercase()}")
+                    )
+                }
+            }
+
+            // Category Filter Chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HistoryCategoryFilter.entries.forEach { category ->
+                    FilterChip(
+                        selected = categoryFilter == category,
+                        onClick = { categoryFilter = category },
+                        label = { Text(category.labelBn) },
+                        modifier = Modifier.testTag("history_cat_${category.name.lowercase()}")
                     )
                 }
             }
@@ -290,6 +403,7 @@ fun HistoryScreen(
                         onClick = {
                             selectedAccountId = null
                             dateFilter = HistoryDateFilter.ALL
+                            categoryFilter = HistoryCategoryFilter.ALL
                             searchQuery = ""
                         },
                         modifier = Modifier.testTag("history_reset_filters")
@@ -302,7 +416,11 @@ fun HistoryScreen(
             if (hasActiveFilter && filteredTxs.isNotEmpty()) {
                 val activeFiltered = filteredTxs.filter { !it.reversed && it.type != TxType.REVERSAL }
                 val totalIn = activeFiltered.sumOf { tx ->
-                    if (selectedAccountId == null || tx.receiveAccountId == selectedAccountId) tx.receiveAmountPaisa else 0L
+                    val principalIn = if (selectedAccountId == null || tx.receiveAccountId == selectedAccountId) tx.receiveAmountPaisa else 0L
+                    val commIn = if (tx.commissionIncomePaisa > 0L && (selectedAccountId == null || tx.commissionAccountId == selectedAccountId)) {
+                        tx.commissionIncomePaisa
+                    } else 0L
+                    principalIn + commIn
                 }
                 val totalOut = activeFiltered.sumOf { tx ->
                     if (selectedAccountId == null || tx.payAccountId == selectedAccountId) tx.payAmountPaisa else 0L
@@ -352,6 +470,13 @@ fun HistoryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredTxs, key = { it.id }) { tx ->
+                        var menuExpanded by remember(tx.id) { mutableStateOf(false) }
+                        val canSafeEdit = tx.type != TxType.LOAN_DISBURSE &&
+                            tx.type != TxType.LOAN_REPAYMENT &&
+                            tx.subType != "OPENING_BALANCE" &&
+                            tx.subType != "PARTNER_MATCHED_COMMISSION" &&
+                            tx.subType != "PARTNER_SETTLEMENT_COMMISSION"
+
                         Card(
                             modifier = Modifier.fillMaxWidth().testTag("history_tx_${tx.id}"),
                             shape = RoundedCornerShape(16.dp),
@@ -373,10 +498,99 @@ fun HistoryScreen(
                                     } else {
                                         StatusChip(AccountingEngine.txTypeLabelBn(tx.type), MaterialTheme.colorScheme.primary)
                                     }
+                                    Box {
+                                        IconButton(
+                                            onClick = { menuExpanded = true },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("history_tx_menu_${tx.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.MoreVert,
+                                                contentDescription = "অপশন মেনু",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = menuExpanded,
+                                            onDismissRequest = { menuExpanded = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("রিসিট (PDF / WhatsApp)") },
+                                                leadingIcon = { Icon(Icons.Filled.ReceiptLong, contentDescription = null) },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    receiptTargetTx = tx
+                                                },
+                                                modifier = Modifier.testTag("receipt_tx_${tx.id}")
+                                            )
+                                            if (!tx.reversed && tx.type != TxType.REVERSAL && canSafeEdit) {
+                                                DropdownMenuItem(
+                                                    text = { Text("সম্পাদনা (Safe Edit)") },
+                                                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                                    enabled = !isBusy,
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        editTarget = tx
+                                                    },
+                                                    modifier = Modifier.testTag("edit_tx_${tx.id}")
+                                                )
+                                            }
+                                            if (!tx.reversed && tx.type != TxType.REVERSAL) {
+                                                DropdownMenuItem(
+                                                    text = { Text("বাতিল / Reversal", color = LossRed) },
+                                                    leadingIcon = { Icon(Icons.Filled.Undo, contentDescription = null, tint = LossRed) },
+                                                    enabled = !isBusy,
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        reverseTarget = tx
+                                                        reverseReason = ""
+                                                    },
+                                                    modifier = Modifier.testTag("reverse_tx_${tx.id}")
+                                                )
+                                            }
+                                            HorizontalDivider()
+                                            DropdownMenuItem(
+                                                text = { Text("বিবরণ শেয়ার করুন") },
+                                                leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    val lines = buildList {
+                                                        add(tx.title)
+                                                        add("ধরন: ${AccountingEngine.txTypeLabelBn(tx.type)}")
+                                                        add("সময়: ${MoneyUtils.formatDateTimeBn(tx.businessDateMillis)}")
+                                                        if (tx.receiveAmountPaisa > 0L) {
+                                                            add("জমা: ${MoneyUtils.formatBdt(tx.receiveAmountPaisa)}")
+                                                        }
+                                                        if (tx.payAmountPaisa > 0L) {
+                                                            add("প্রদান: ${MoneyUtils.formatBdt(tx.payAmountPaisa)}")
+                                                        }
+                                                        if (tx.commissionIncomePaisa > 0L) {
+                                                            add("কমিশন আয়: ${MoneyUtils.formatBdt(tx.commissionIncomePaisa)}")
+                                                        }
+                                                        if (tx.externalTxId.isNotBlank()) add("TrxID: ${tx.externalTxId}")
+                                                        if (tx.note.isNotBlank()) add("নোট: ${tx.note}")
+                                                        add("— Business Manager Pro")
+                                                    }.joinToString("\n")
+                                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(Intent.EXTRA_TEXT, lines)
+                                                    }
+                                                    try {
+                                                        AppLockGuard.suppressNextLock()
+                                                        context.startActivity(Intent.createChooser(intent, "লেনদেন শেয়ার করুন"))
+                                                    } catch (_: Exception) {
+                                                        onNotify("শেয়ার করার অ্যাপ পাওয়া যায়নি।")
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("share_tx_${tx.id}")
+                                            )
+                                        }
+                                    }
                                 }
 
                                 Text(
-                                    "তারিখ: ${MoneyUtils.formatDateBn(tx.businessDateMillis)} | জমা: ${tx.submittedByName}",
+                                    "সময়: ${MoneyUtils.formatDateTimeBn(tx.businessDateMillis)} | জমা: ${tx.submittedByName}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -398,7 +612,14 @@ fun HistoryScreen(
                                     Text("প্রদান (-): $accName → ${MoneyUtils.formatBdt(tx.payAmountPaisa)}", color = LossRed, style = MaterialTheme.typography.bodyMedium)
                                 }
                                 if (tx.commissionIncomePaisa > 0L) {
-                                    Text("কমিশন আয়: ${MoneyUtils.formatBdt(tx.commissionIncomePaisa)}", style = MaterialTheme.typography.bodySmall, color = ProfitGreen)
+                                    val commTarget = if (tx.commissionAccountId.isNotBlank()) {
+                                        " → ${accountMap[tx.commissionAccountId]?.displayName ?: tx.commissionAccountId}"
+                                    } else ""
+                                    Text(
+                                        text = "কমিশন আয়: ${MoneyUtils.formatBdt(tx.commissionIncomePaisa)}$commTarget",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ProfitGreen
+                                    )
                                 }
                                 if (tx.commissionExpensePaisa > 0L) {
                                     Text("পার্টনারকে দেওয়া কমিশন: ${MoneyUtils.formatBdt(tx.commissionExpensePaisa)}", style = MaterialTheme.typography.bodySmall, color = LossRed)
@@ -412,81 +633,79 @@ fun HistoryScreen(
                                 if (tx.reversed && tx.reversalReason.isNotBlank()) {
                                     Text("রিভার্সাল কারণ: ${tx.reversalReason}", style = MaterialTheme.typography.bodySmall, color = LossRed)
                                 }
-
-                                FilledTonalButton(
-                                    onClick = { receiptTargetTx = tx },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("receipt_tx_${tx.id}")
-                                ) {
-                                    Icon(Icons.Filled.ReceiptLong, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("রিসিট (Share Receipt)")
-                                }
-
-                                if (!tx.reversed && tx.type != TxType.REVERSAL) {
-                                    val canSafeEdit = tx.type != TxType.LOAN_DISBURSE &&
-                                        tx.type != TxType.LOAN_REPAYMENT &&
-                                        tx.subType != "OPENING_BALANCE" &&
-                                        tx.subType != "PARTNER_MATCHED_COMMISSION" &&
-                                        tx.subType != "PARTNER_SETTLEMENT_COMMISSION"
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        if (canSafeEdit) {
-                                            OutlinedButton(
-                                                onClick = { editTarget = tx },
-                                                enabled = !isBusy,
-                                                modifier = Modifier.weight(1f).testTag("edit_tx_${tx.id}")
-                                            ) {
-                                                Icon(Icons.Filled.Edit, contentDescription = null)
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("সম্পাদনা")
-                                            }
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                reverseTarget = tx
-                                                reverseReason = ""
-                                            },
-                                            enabled = !isBusy,
-                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = LossRed),
-                                            modifier = Modifier.weight(1f).testTag("reverse_tx_${tx.id}")
-                                        ) {
-                                            Icon(Icons.Filled.Undo, contentDescription = null)
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("বাতিল / Reversal")
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
                 }
             }
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            OutlinedTextField(
+                value = auditSearchQuery,
+                onValueChange = { auditSearchQuery = it },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (auditSearchQuery.isNotEmpty()) {
+                        IconButton(onClick = { auditSearchQuery = "" }) {
+                            Icon(Icons.Filled.Clear, contentDescription = "খোঁজা মুছুন")
+                        }
+                    }
+                },
+                label = { Text("Audit Log খুঁজুন (অ্যাকশন, বিবরণ, ইমেইল)") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .testTag("audit_search_input")
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(auditLogs, key = { it.id }) { log ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(log.action, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                Text(MoneyUtils.formatDateTimeBn(log.createdAt?.toDate()?.time ?: 0L), style = MaterialTheme.typography.labelSmall)
+                AuditLogFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = auditFilter == filter,
+                        onClick = { auditFilter = filter },
+                        label = { Text(filter.labelBn) },
+                        modifier = Modifier.testTag("audit_filter_${filter.name.lowercase()}")
+                    )
+                }
+            }
+
+            if (filteredAuditLogs.isEmpty()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    EmptyStateCard(
+                        icon = Icons.Filled.History,
+                        title = "কোনো Audit Log পাওয়া যায়নি",
+                        subtitle = "নির্বাচিত ফিল্টার বা খোঁজার শব্দের সাথে কোনো লগ মেলেনি।"
+                    )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filteredAuditLogs, key = { it.id }) { log ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(log.action, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                    Text(MoneyUtils.formatDateTimeBn(log.createdAt?.toDate()?.time ?: 0L), style = MaterialTheme.typography.labelSmall)
+                                }
+                                Text(log.summary, style = MaterialTheme.typography.bodyMedium)
+                                Text("Actor: ${log.actorEmail}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text(log.summary, style = MaterialTheme.typography.bodyMedium)
-                            Text("Actor: ${log.actorEmail}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -592,6 +811,7 @@ private fun SafeEditGeneralTxDialog(
     var payAccId by remember(tx.id) { mutableStateOf(tx.payAccountId) }
     var payAmtText by remember(tx.id) { mutableStateOf(historyPaisaToInput(tx.payAmountPaisa)) }
     var commInText by remember(tx.id) { mutableStateOf(historyPaisaToInput(tx.commissionIncomePaisa)) }
+    var commissionAccId by remember(tx.id) { mutableStateOf(tx.commissionAccountId.ifBlank { BusinessConstants.ACC_CASH }) }
     var extTxId by remember(tx.id) { mutableStateOf(tx.externalTxId) }
     var dateMillis by remember(tx.id) { mutableLongStateOf(tx.businessDateMillis) }
     var note by remember(tx.id) { mutableStateOf(tx.note) }
@@ -652,6 +872,14 @@ private fun SafeEditGeneralTxDialog(
                         value = commInText,
                         onValueChange = { commInText = it },
                         label = "কমিশন আয় (ঐচ্ছিক)"
+                    )
+                    AccountPickerField(
+                        label = "কমিশন জমা অ্যাকাউন্ট (+)",
+                        accounts = accounts,
+                        selectedAccountId = commissionAccId,
+                        onAccountSelected = { commissionAccId = it.id },
+                        showBalance = true,
+                        testTag = "safe_edit_commission_account"
                     )
                 }
                 if (tx.partyName.isNotBlank() || tx.type == TxType.CUSTOMER_TX) {
@@ -729,6 +957,7 @@ private fun SafeEditGeneralTxDialog(
                         payAccountId = if (hasPay) payAccId else "",
                         payAmountPaisa = payAmt,
                         commissionIncomePaisa = commIn,
+                        commissionAccountId = if (commIn > 0L) commissionAccId else "",
                         commissionExpensePaisa = tx.commissionExpensePaisa,
                         expenseAmountPaisa = newExpense,
                         interestIncomePaisa = tx.interestIncomePaisa,

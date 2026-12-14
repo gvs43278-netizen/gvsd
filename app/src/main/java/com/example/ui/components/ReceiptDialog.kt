@@ -585,10 +585,11 @@ fun PartnerSettlementReceiptDialog(
                             ReceiptRow("মোট টাকা দিলাম (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalGivenPaisa))
                             ReceiptRow("মোট গ্রহণ করলাম (আসল)", MoneyUtils.formatBdtFixedDecimals(m.totalReceivedPaisa))
                             ReceiptRow("নিষ্পত্তিকৃত টার্নওভার (Matched)", MoneyUtils.formatBdtFixedDecimals(m.matchedTurnoverPaisa))
-                            ReceiptRow("একক কমিশন (৫৳/১০০০৳ • 0.5%)", MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa))
+                            ReceiptRow("একক কমিশন (৫৳/১০০০৳ • ০.৫%)", MoneyUtils.formatBdtFixedDecimals(m.partnerCommissionPaisa))
                             ReceiptRow(
                                 "ক্যারি-ফরওয়ার্ড বাকি (কমিশন ছাড়া)",
-                                "${MoneyUtils.formatBdtFixedDecimals(m.unsettledBalancePaisa)} ($netDirectionLabel)"
+                                if (m.unsettledBalancePaisa == 0L) "${MoneyUtils.formatBdtFixedDecimals(0L)} (হিসাব সমান • কমিশন ছাড়া)"
+                                else "${MoneyUtils.formatBdtFixedDecimals(m.unsettledBalancePaisa)} ($netDirectionLabel)"
                             )
                         }
 

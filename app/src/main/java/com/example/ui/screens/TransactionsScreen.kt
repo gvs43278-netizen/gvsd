@@ -190,6 +190,7 @@ fun TransactionsScreen(
             )
             TxFormMode.PENDING_QUEUE -> PendingQueueSection(
                 pendingTransactions = pendingTransactions,
+                accounts = accounts,
                 isOwner = isOwner,
                 isBusy = isBusy,
                 onApprove = onApprovePending,
@@ -471,6 +472,7 @@ private fun CustomerTransactionForm(
     var payAccId by remember(accounts) { mutableStateOf(BusinessConstants.ACC_CASH) }
     var payAmount by remember { mutableStateOf("") }
     var commissionText by remember { mutableStateOf("") }
+    var commissionAccId by remember(accounts) { mutableStateOf(BusinessConstants.ACC_CASH) }
     var dateMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var externalTxId by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
@@ -550,6 +552,16 @@ private fun CustomerTransactionForm(
             )
         }
         item {
+            AccountPickerField(
+                label = "কমিশন জমা অ্যাকাউন্ট (+)",
+                accounts = accounts,
+                selectedAccountId = commissionAccId,
+                onAccountSelected = { commissionAccId = it.id },
+                showBalance = true,
+                testTag = "customer_commission_account"
+            )
+        }
+        item {
             DatePickerField(label = "তারিখ", dateMillis = dateMillis, onDateSelected = { dateMillis = it })
         }
         item {
@@ -593,6 +605,7 @@ private fun CustomerTransactionForm(
                         payAccountId = if (payPaisa > 0L) payAccId else "",
                         payAmountPaisa = payPaisa,
                         commissionIncomePaisa = commPaisa,
+                        commissionAccountId = if (commPaisa > 0L) commissionAccId else "",
                         externalTxId = externalTxId.trim(),
                         idempotencyKey = UUID.randomUUID().toString(),
                         note = note.trim(),
@@ -772,6 +785,7 @@ private fun MobileRechargeForm(
     var receivedAmountText by remember { mutableStateOf("") }
     var receiveAccId by remember(accounts) { mutableStateOf(BusinessConstants.ACC_CASH) }
     var commissionText by remember { mutableStateOf("") }
+    var commissionAccId by remember(accounts) { mutableStateOf(BusinessConstants.ACC_CASH) }
     var dateMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var externalTxId by remember { mutableStateOf("") }
 
@@ -875,6 +889,16 @@ private fun MobileRechargeForm(
             )
         }
         item {
+            AccountPickerField(
+                label = "কমিশন জমা অ্যাকাউন্ট (+)",
+                accounts = accounts,
+                selectedAccountId = commissionAccId,
+                onAccountSelected = { commissionAccId = it.id },
+                showBalance = true,
+                testTag = "recharge_commission_account"
+            )
+        }
+        item {
             DatePickerField(label = "তারিখ", dateMillis = dateMillis, onDateSelected = { dateMillis = it })
         }
         item {
@@ -914,6 +938,7 @@ private fun MobileRechargeForm(
                         payAccountId = sourceAccId,
                         payAmountPaisa = rechPaisa,
                         commissionIncomePaisa = commPaisa,
+                        commissionAccountId = if (commPaisa > 0L) commissionAccId else "",
                         externalTxId = externalTxId.trim(),
                         idempotencyKey = UUID.randomUUID().toString(),
                         operatorName = operator,
@@ -942,6 +967,7 @@ private fun MobileRechargeForm(
 @Composable
 private fun PendingQueueSection(
     pendingTransactions: List<PendingTransaction>,
+    accounts: List<Account>,
     isOwner: Boolean,
     isBusy: Boolean,
     onApprove: (PendingTransaction) -> Unit,
@@ -949,8 +975,15 @@ private fun PendingQueueSection(
 ) {
     var rejectTargetId by remember { mutableStateOf<String?>(null) }
     var rejectReason by remember { mutableStateOf("") }
+    val accountMap = remember(accounts) { accounts.associateBy { it.id } }
+    val sortedPending = remember(pendingTransactions) {
+        pendingTransactions.sortedWith(
+            compareBy<PendingTransaction> { if (it.status == "PENDING") 0 else 1 }
+                .thenByDescending { it.businessDateMillis }
+        )
+    }
 
-    if (pendingTransactions.isEmpty()) {
+    if (sortedPending.isEmpty()) {
         Column(modifier = Modifier.padding(16.dp)) {
             EmptyStateCard(
                 icon = Icons.Filled.Approval,
@@ -965,7 +998,7 @@ private fun PendingQueueSection(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(pendingTransactions, key = { it.id }) { p ->
+        items(sortedPending, key = { it.id }) { p ->
             Card(
                 modifier = Modifier.fillMaxWidth().testTag("pending_card_${p.id}"),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -980,22 +1013,27 @@ private fun PendingQueueSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(p.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(p.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         StatusChip(label = p.status, color = pendingStatusColor(p.status))
                     }
                     Text(
-                        "জমাদানকারী: ${p.submittedByName} | ${MoneyUtils.formatDateBn(p.businessDateMillis)}",
+                        "জমাদানকারী: ${p.submittedByName} | ${MoneyUtils.formatDateTimeBn(p.businessDateMillis)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (p.receiveAmountPaisa > 0L) {
-                        Text("গ্রহণ (${p.receiveAccountId}): ${MoneyUtils.formatBdt(p.receiveAmountPaisa)}", color = ProfitGreen, style = MaterialTheme.typography.bodyMedium)
+                        val recName = accountMap[p.receiveAccountId]?.displayName ?: p.receiveAccountId
+                        Text("গ্রহণ ($recName): ${MoneyUtils.formatBdt(p.receiveAmountPaisa)}", color = ProfitGreen, style = MaterialTheme.typography.bodyMedium)
                     }
                     if (p.payAmountPaisa > 0L) {
-                        Text("প্রদান (${p.payAccountId}): ${MoneyUtils.formatBdt(p.payAmountPaisa)}", color = LossRed, style = MaterialTheme.typography.bodyMedium)
+                        val payName = accountMap[p.payAccountId]?.displayName ?: p.payAccountId
+                        Text("প্রদান ($payName): ${MoneyUtils.formatBdt(p.payAmountPaisa)}", color = LossRed, style = MaterialTheme.typography.bodyMedium)
                     }
                     if (p.commissionIncomePaisa > 0L) {
-                        Text("কমিশন আয়: ${MoneyUtils.formatBdt(p.commissionIncomePaisa)}", style = MaterialTheme.typography.bodySmall)
+                        val commAccLabel = if (p.commissionAccountId.isNotBlank()) {
+                            " → ${accountMap[p.commissionAccountId]?.displayName ?: p.commissionAccountId}"
+                        } else ""
+                        Text("কমিশন আয়: ${MoneyUtils.formatBdt(p.commissionIncomePaisa)}$commAccLabel", style = MaterialTheme.typography.bodySmall, color = ProfitGreen)
                     }
                     if (p.rejectionReason.isNotBlank()) {
                         Text("বাতিলের কারণ: ${p.rejectionReason}", color = LossRed, style = MaterialTheme.typography.bodySmall)

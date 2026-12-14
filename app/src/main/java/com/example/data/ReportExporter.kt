@@ -809,6 +809,9 @@ object ReportExporter {
             }
             if (tx.commissionIncomePaisa > 0L) {
                 add("সার্ভিস চার্জ / কমিশন" to MoneyUtils.formatBdtFixedDecimals(tx.commissionIncomePaisa))
+                if (tx.commissionAccountId.isNotBlank()) {
+                    add("কমিশন জমা অ্যাকাউন্ট" to (accountMap[tx.commissionAccountId]?.displayName ?: tx.commissionAccountId))
+                }
             }
             if (tx.commissionExpensePaisa > 0L) {
                 add("পার্টনার কমিশন" to MoneyUtils.formatBdtFixedDecimals(tx.commissionExpensePaisa))

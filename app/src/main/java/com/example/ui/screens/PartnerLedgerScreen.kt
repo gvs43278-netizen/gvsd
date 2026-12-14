@@ -223,7 +223,7 @@ fun PartnerLedgerScreen(
             LedgerSummaryBoxModel(
                 label = "ক্যারি-ফরওয়ার্ড বাকি",
                 amountText = MoneyUtils.formatBdtFixedDecimals(metrics.unsettledBalancePaisa),
-                statusSubtitle = "$netStatus • কমিশন ছাড়া",
+                statusSubtitle = if (metrics.unsettledBalancePaisa == 0L) "হিসাব সমান • কমিশন ছাড়া" else "$netStatus • কমিশন ছাড়া",
                 tone = LedgerTone.WARNING_AMBER
             )
         )
@@ -320,13 +320,17 @@ fun PartnerLedgerScreen(
                         valueColor = MaterialTheme.colorScheme.primary
                     )
                     PartnerMetricRow(
-                        label = "একক কমিশন (৫৳/১০০০৳ • 0.5%)",
+                        label = "একক কমিশন (৫৳/১০০০৳ • ০.৫%)",
                         value = MoneyUtils.formatBdtFixedDecimals(metrics.partnerCommissionPaisa),
                         valueColor = MaterialTheme.colorScheme.primary
                     )
                     PartnerMetricRow(
                         label = "ক্যারি-ফরওয়ার্ড বাকি (কমিশন ছাড়া)",
-                        value = "${MoneyUtils.formatBdtFixedDecimals(metrics.unsettledBalancePaisa)} ($netStatus)",
+                        value = if (metrics.unsettledBalancePaisa == 0L) {
+                            "${MoneyUtils.formatBdtFixedDecimals(0L)} (হিসাব সমান • কমিশন ছাড়া)"
+                        } else {
+                            "${MoneyUtils.formatBdtFixedDecimals(metrics.unsettledBalancePaisa)} ($netStatus)"
+                        },
                         valueColor = if (metrics.netBalancePaisa < 0L) LossRed else MaterialTheme.colorScheme.onSurface
                     )
 
@@ -435,7 +439,11 @@ fun PartnerLedgerScreen(
                     )
                     PartnerMetricRow(
                         label = "ক্যারি-ফরওয়ার্ড বাকি (কমিশন ছাড়া)",
-                        value = "${MoneyUtils.formatBdtFixedDecimals(metrics.unsettledBalancePaisa)} ($netStatus)"
+                        value = if (metrics.unsettledBalancePaisa == 0L) {
+                            "${MoneyUtils.formatBdtFixedDecimals(0L)} (হিসাব সমান • কমিশন ছাড়া)"
+                        } else {
+                            "${MoneyUtils.formatBdtFixedDecimals(metrics.unsettledBalancePaisa)} ($netStatus)"
+                        }
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),

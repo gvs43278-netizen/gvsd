@@ -356,72 +356,54 @@ class BusinessRepository(
                     throw IllegalStateException("ডুপ্লিকেট লেনদেন প্রতিরোধ করা হয়েছে! এই Transaction ID বা অনুরোধ ইতিমধ্যে ব্যবহৃত হয়েছে।")
                 }
 
-                val receiveAccRef = if (draft.receiveAccountId.isNotBlank()) {
-                    db.collection("accounts").document(draft.receiveAccountId)
-                } else null
+                val commAccId = if (draft.commissionIncomePaisa > 0L) draft.commissionAccountId else ""
+                val accountIds = listOf(draft.receiveAccountId, draft.payAccountId, commAccId)
+                    .filter { it.isNotBlank() }
+                    .distinct()
 
-                val payAccRef = if (draft.payAccountId.isNotBlank() && draft.payAccountId != draft.receiveAccountId) {
-                    db.collection("accounts").document(draft.payAccountId)
-                } else if (draft.payAccountId.isNotBlank() && draft.payAccountId == draft.receiveAccountId) {
-                    receiveAccRef
-                } else null
+                val accSnaps = accountIds.associateWith { id ->
+                    transaction.get(db.collection("accounts").document(id))
+                }
+                accSnaps.forEach { (id, snap) ->
+                    if (!snap.exists()) {
+                        throw IllegalStateException("অ্যাকাউন্ট ($id) পাওয়া যায়নি।")
+                    }
+                }
 
-                val receiveSnap = receiveAccRef?.let { transaction.get(it) }
-                val paySnap = if (payAccRef != null && payAccRef != receiveAccRef) {
-                    transaction.get(payAccRef)
-                } else if (payAccRef == receiveAccRef) {
-                    receiveSnap
-                } else null
+                val samePrincipalAccount = draft.receiveAccountId.isNotBlank() && draft.receiveAccountId == draft.payAccountId
+                if (samePrincipalAccount && draft.type == TxType.INTERNAL_TRANSFER) {
+                    throw IllegalStateException("প্রেরক ও প্রাপক অ্যাকাউন্ট একই হতে পারবে না।")
+                }
+
+                val accBalances = accSnaps.mapValues { (_, snap) -> snap.getLong("balancePaisa") ?: 0L }.toMutableMap()
+                if (draft.payAccountId.isNotBlank() && draft.payAmountPaisa > 0L) {
+                    accBalances[draft.payAccountId] = (accBalances[draft.payAccountId] ?: 0L) - draft.payAmountPaisa
+                }
+                if (draft.receiveAccountId.isNotBlank() && draft.receiveAmountPaisa > 0L) {
+                    accBalances[draft.receiveAccountId] = (accBalances[draft.receiveAccountId] ?: 0L) + draft.receiveAmountPaisa
+                }
+                if (commAccId.isNotBlank() && draft.commissionIncomePaisa > 0L) {
+                    accBalances[commAccId] = (accBalances[commAccId] ?: 0L) + draft.commissionIncomePaisa
+                }
+
+                accBalances.forEach { (id, newBal) ->
+                    if (newBal < 0L) {
+                        val name = accSnaps[id]?.getString("name") ?: id
+                        throw IllegalStateException("$name অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই।")
+                    }
+                }
 
                 val partnerRef = if (draft.partnerId.isNotBlank()) {
                     db.collection("partners").document(draft.partnerId)
                 } else null
                 val partnerSnap = partnerRef?.let { transaction.get(it) }
 
-                // Validate balances & compute deltas
-                if (receiveAccRef != null && (receiveSnap == null || !receiveSnap.exists())) {
-                    throw IllegalStateException("গ্রহণকারী অ্যাকাউন্ট (${draft.receiveAccountId}) পাওয়া যায়নি।")
-                }
-                if (payAccRef != null && (paySnap == null || !paySnap.exists())) {
-                    throw IllegalStateException("প্রদানকারী অ্যাকাউন্ট (${draft.payAccountId}) পাওয়া যায়নি।")
-                }
-
-                val sameAccount = receiveAccRef != null && payAccRef != null && receiveAccRef.path == payAccRef.path
-                if (sameAccount && draft.type == TxType.INTERNAL_TRANSFER) {
-                    throw IllegalStateException("প্রেরক ও প্রাপক অ্যাকাউন্ট একই হতে পারবে না।")
-                }
-
-                if (sameAccount && receiveSnap != null) {
-                    val currentBal = receiveSnap.getLong("balancePaisa") ?: 0L
-                    val netDelta = draft.receiveAmountPaisa - draft.payAmountPaisa
-                    val newBal = currentBal + netDelta
-                    if (newBal < 0L) {
-                        val name = receiveSnap.getString("name") ?: draft.payAccountId
-                        throw IllegalStateException("$name অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই।")
-                    }
-                    transaction.update(
-                        receiveAccRef!!,
-                        mapOf("balancePaisa" to newBal, "updatedAt" to FieldValue.serverTimestamp())
-                    )
-                } else {
-                    if (payAccRef != null && paySnap != null && draft.payAmountPaisa > 0L) {
-                        val currentPay = paySnap.getLong("balancePaisa") ?: 0L
-                        val newPay = currentPay - draft.payAmountPaisa
-                        if (newPay < 0L) {
-                            val name = paySnap.getString("name") ?: draft.payAccountId
-                            throw IllegalStateException("$name অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই।")
-                        }
+                accBalances.forEach { (id, newBal) ->
+                    val origBal = accSnaps[id]?.getLong("balancePaisa") ?: 0L
+                    if (newBal != origBal) {
                         transaction.update(
-                            payAccRef,
-                            mapOf("balancePaisa" to newPay, "updatedAt" to FieldValue.serverTimestamp())
-                        )
-                    }
-                    if (receiveAccRef != null && receiveSnap != null && draft.receiveAmountPaisa > 0L) {
-                        val currentRec = receiveSnap.getLong("balancePaisa") ?: 0L
-                        val newRec = currentRec + draft.receiveAmountPaisa
-                        transaction.update(
-                            receiveAccRef,
-                            mapOf("balancePaisa" to newRec, "updatedAt" to FieldValue.serverTimestamp())
+                            db.collection("accounts").document(id),
+                            mapOf("balancePaisa" to newBal, "updatedAt" to FieldValue.serverTimestamp())
                         )
                     }
                 }
@@ -541,6 +523,7 @@ class BusinessRepository(
                 "payAccountId" to draft.payAccountId,
                 "payAmountPaisa" to draft.payAmountPaisa,
                 "commissionIncomePaisa" to draft.commissionIncomePaisa,
+                "commissionAccountId" to draft.commissionAccountId,
                 "commissionExpensePaisa" to draft.commissionExpensePaisa,
                 "expenseAmountPaisa" to draft.expenseAmountPaisa,
                 "interestIncomePaisa" to draft.interestIncomePaisa,
@@ -602,47 +585,49 @@ class BusinessRepository(
                     throw IllegalStateException("ডুপ্লিকেট লেনদেন প্রতিরোধ করা হয়েছে! এই Transaction ID ইতিমধ্যে ব্যবহৃত হয়েছে।")
                 }
 
-                val receiveAccRef = if (pending.receiveAccountId.isNotBlank()) {
-                    db.collection("accounts").document(pending.receiveAccountId)
-                } else null
-                val payAccRef = if (pending.payAccountId.isNotBlank() && pending.payAccountId != pending.receiveAccountId) {
-                    db.collection("accounts").document(pending.payAccountId)
-                } else if (pending.payAccountId.isNotBlank() && pending.payAccountId == pending.receiveAccountId) {
-                    receiveAccRef
-                } else null
-
-                val receiveSnap = receiveAccRef?.let { transaction.get(it) }
-                val paySnap = if (payAccRef != null && payAccRef != receiveAccRef) {
-                    transaction.get(payAccRef)
-                } else if (payAccRef == receiveAccRef) {
-                    receiveSnap
-                } else null
+                val commAccId = if (pending.commissionIncomePaisa > 0L) pending.commissionAccountId else ""
+                val accountIds = listOf(pending.receiveAccountId, pending.payAccountId, commAccId)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                val accSnaps = accountIds.associateWith { id ->
+                    transaction.get(db.collection("accounts").document(id))
+                }
+                accSnaps.forEach { (id, snap) ->
+                    if (!snap.exists()) {
+                        throw IllegalStateException("অ্যাকাউন্ট ($id) পাওয়া যায়নি।")
+                    }
+                }
 
                 val partnerRef = if (pending.partnerId.isNotBlank()) {
                     db.collection("partners").document(pending.partnerId)
                 } else null
                 val partnerSnap = partnerRef?.let { transaction.get(it) }
 
-                val sameAccount = receiveAccRef != null && payAccRef != null && receiveAccRef.path == payAccRef.path
-                if (sameAccount && receiveSnap != null) {
-                    val cur = receiveSnap.getLong("balancePaisa") ?: 0L
-                    val next = cur + pending.receiveAmountPaisa - pending.payAmountPaisa
-                    if (next < 0L) throw IllegalStateException("অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই।")
-                    transaction.update(receiveAccRef!!, mapOf("balancePaisa" to next, "updatedAt" to FieldValue.serverTimestamp()))
-                } else {
-                    if (payAccRef != null && paySnap != null && pending.payAmountPaisa > 0L) {
-                        val curPay = paySnap.getLong("balancePaisa") ?: 0L
-                        val nextPay = curPay - pending.payAmountPaisa
-                        if (nextPay < 0L) {
-                            val name = paySnap.getString("name") ?: pending.payAccountId
-                            throw IllegalStateException("$name অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই।")
-                        }
-                        transaction.update(payAccRef, mapOf("balancePaisa" to nextPay, "updatedAt" to FieldValue.serverTimestamp()))
+                val accBalances = accSnaps.mapValues { (_, snap) -> snap.getLong("balancePaisa") ?: 0L }.toMutableMap()
+                if (pending.payAccountId.isNotBlank() && pending.payAmountPaisa > 0L) {
+                    accBalances[pending.payAccountId] = (accBalances[pending.payAccountId] ?: 0L) - pending.payAmountPaisa
+                }
+                if (pending.receiveAccountId.isNotBlank() && pending.receiveAmountPaisa > 0L) {
+                    accBalances[pending.receiveAccountId] = (accBalances[pending.receiveAccountId] ?: 0L) + pending.receiveAmountPaisa
+                }
+                if (commAccId.isNotBlank() && pending.commissionIncomePaisa > 0L) {
+                    accBalances[commAccId] = (accBalances[commAccId] ?: 0L) + pending.commissionIncomePaisa
+                }
+
+                accBalances.forEach { (id, newBal) ->
+                    if (newBal < 0L) {
+                        val name = accSnaps[id]?.getString("name") ?: id
+                        throw IllegalStateException("$name অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই।")
                     }
-                    if (receiveAccRef != null && receiveSnap != null && pending.receiveAmountPaisa > 0L) {
-                        val curRec = receiveSnap.getLong("balancePaisa") ?: 0L
-                        val nextRec = curRec + pending.receiveAmountPaisa
-                        transaction.update(receiveAccRef, mapOf("balancePaisa" to nextRec, "updatedAt" to FieldValue.serverTimestamp()))
+                }
+
+                accBalances.forEach { (id, newBal) ->
+                    val origBal = accSnaps[id]?.getLong("balancePaisa") ?: 0L
+                    if (newBal != origBal) {
+                        transaction.update(
+                            db.collection("accounts").document(id),
+                            mapOf("balancePaisa" to newBal, "updatedAt" to FieldValue.serverTimestamp())
+                        )
                     }
                 }
 
@@ -698,6 +683,7 @@ class BusinessRepository(
                     payAccountId = pending.payAccountId,
                     payAmountPaisa = pending.payAmountPaisa,
                     commissionIncomePaisa = pending.commissionIncomePaisa,
+                    commissionAccountId = pending.commissionAccountId,
                     commissionExpensePaisa = pending.commissionExpensePaisa,
                     expenseAmountPaisa = pending.expenseAmountPaisa,
                     interestIncomePaisa = pending.interestIncomePaisa,
@@ -804,15 +790,13 @@ class BusinessRepository(
                     throw IllegalStateException("এই লেনদেনটি ইতিমধ্যে Reversal করা হয়েছে।")
                 }
 
-                val receiveAccRef = if (tx.receiveAccountId.isNotBlank()) db.collection("accounts").document(tx.receiveAccountId) else null
-                val payAccRef = if (tx.payAccountId.isNotBlank()) db.collection("accounts").document(tx.payAccountId) else null
-
-                val receiveSnap = receiveAccRef?.let { transaction.get(it) }
-                val paySnap = if (payAccRef != null && payAccRef != receiveAccRef) {
-                    transaction.get(payAccRef)
-                } else if (payAccRef == receiveAccRef) {
-                    receiveSnap
-                } else null
+                val commAccId = if (tx.commissionIncomePaisa > 0L) tx.commissionAccountId else ""
+                val accountIds = listOf(tx.receiveAccountId, tx.payAccountId, commAccId)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                val accSnaps = accountIds.associateWith { id ->
+                    transaction.get(db.collection("accounts").document(id))
+                }
 
                 val partnerRef = if (tx.partnerId.isNotBlank()) db.collection("partners").document(tx.partnerId) else null
                 val partnerSnap = partnerRef?.let { transaction.get(it) }
@@ -822,19 +806,27 @@ class BusinessRepository(
                 } else null
                 val loanSnap = loanRef?.let { transaction.get(it) }
 
-                val sameAccount = receiveAccRef != null && payAccRef != null && receiveAccRef.path == payAccRef.path
-                if (sameAccount && receiveSnap != null) {
-                    val cur = receiveSnap.getLong("balancePaisa") ?: 0L
-                    val restored = cur - tx.receiveAmountPaisa + tx.payAmountPaisa
-                    transaction.update(receiveAccRef!!, mapOf("balancePaisa" to restored, "updatedAt" to FieldValue.serverTimestamp()))
-                } else {
-                    if (receiveAccRef != null && receiveSnap != null && tx.receiveAmountPaisa > 0L) {
-                        val cur = receiveSnap.getLong("balancePaisa") ?: 0L
-                        transaction.update(receiveAccRef, mapOf("balancePaisa" to (cur - tx.receiveAmountPaisa), "updatedAt" to FieldValue.serverTimestamp()))
-                    }
-                    if (payAccRef != null && paySnap != null && tx.payAmountPaisa > 0L) {
-                        val cur = paySnap.getLong("balancePaisa") ?: 0L
-                        transaction.update(payAccRef, mapOf("balancePaisa" to (cur + tx.payAmountPaisa), "updatedAt" to FieldValue.serverTimestamp()))
+                val accBalances = accSnaps
+                    .filter { (_, snap) -> snap.exists() }
+                    .mapValues { (_, snap) -> snap.getLong("balancePaisa") ?: 0L }
+                    .toMutableMap()
+                if (tx.receiveAccountId.isNotBlank() && tx.receiveAmountPaisa > 0L && accBalances.containsKey(tx.receiveAccountId)) {
+                    accBalances[tx.receiveAccountId] = (accBalances[tx.receiveAccountId] ?: 0L) - tx.receiveAmountPaisa
+                }
+                if (tx.payAccountId.isNotBlank() && tx.payAmountPaisa > 0L && accBalances.containsKey(tx.payAccountId)) {
+                    accBalances[tx.payAccountId] = (accBalances[tx.payAccountId] ?: 0L) + tx.payAmountPaisa
+                }
+                if (commAccId.isNotBlank() && tx.commissionIncomePaisa > 0L && accBalances.containsKey(commAccId)) {
+                    accBalances[commAccId] = (accBalances[commAccId] ?: 0L) - tx.commissionIncomePaisa
+                }
+
+                accBalances.forEach { (id, newBal) ->
+                    val origBal = accSnaps[id]?.getLong("balancePaisa") ?: 0L
+                    if (newBal != origBal) {
+                        transaction.update(
+                            db.collection("accounts").document(id),
+                            mapOf("balancePaisa" to newBal, "updatedAt" to FieldValue.serverTimestamp())
+                        )
                     }
                 }
 
@@ -934,6 +926,7 @@ class BusinessRepository(
                     "payAccountId" to tx.receiveAccountId,
                     "payAmountPaisa" to tx.receiveAmountPaisa,
                     "commissionIncomePaisa" to 0L,
+                    "commissionAccountId" to tx.commissionAccountId,
                     "commissionExpensePaisa" to 0L,
                     "expenseAmountPaisa" to 0L,
                     "interestIncomePaisa" to 0L,
@@ -1028,11 +1021,15 @@ class BusinessRepository(
                     throw IllegalStateException("ডুপ্লিকেট Transaction ID! এই ID ইতিমধ্যে অন্য লেনদেনে ব্যবহৃত হয়েছে।")
                 }
 
+                val oldCommAccId = if (oldTx.commissionIncomePaisa > 0L) oldTx.commissionAccountId else ""
+                val newCommAccId = if (newDraft.commissionIncomePaisa > 0L) newDraft.commissionAccountId else ""
                 val accountIds = listOf(
                     oldTx.receiveAccountId,
                     oldTx.payAccountId,
+                    oldCommAccId,
                     newDraft.receiveAccountId,
-                    newDraft.payAccountId
+                    newDraft.payAccountId,
+                    newCommAccId
                 ).filter { it.isNotBlank() }.distinct()
 
                 val accSnaps = accountIds.associateWith { id ->
@@ -1057,11 +1054,17 @@ class BusinessRepository(
                 if (oldTx.payAccountId.isNotBlank() && oldTx.payAmountPaisa > 0L) {
                     accBalances[oldTx.payAccountId] = (accBalances[oldTx.payAccountId] ?: 0L) + oldTx.payAmountPaisa
                 }
+                if (oldCommAccId.isNotBlank() && oldTx.commissionIncomePaisa > 0L) {
+                    accBalances[oldCommAccId] = (accBalances[oldCommAccId] ?: 0L) - oldTx.commissionIncomePaisa
+                }
                 if (newDraft.payAccountId.isNotBlank() && newDraft.payAmountPaisa > 0L) {
                     accBalances[newDraft.payAccountId] = (accBalances[newDraft.payAccountId] ?: 0L) - newDraft.payAmountPaisa
                 }
                 if (newDraft.receiveAccountId.isNotBlank() && newDraft.receiveAmountPaisa > 0L) {
                     accBalances[newDraft.receiveAccountId] = (accBalances[newDraft.receiveAccountId] ?: 0L) + newDraft.receiveAmountPaisa
+                }
+                if (newCommAccId.isNotBlank() && newDraft.commissionIncomePaisa > 0L) {
+                    accBalances[newCommAccId] = (accBalances[newCommAccId] ?: 0L) + newDraft.commissionIncomePaisa
                 }
 
                 accBalances.forEach { (id, finalBal) ->
@@ -1887,6 +1890,55 @@ class BusinessRepository(
         }
     }
 
+    suspend fun createCustomAccount(
+        name: String,
+        category: String,
+        lastFourDigits: String
+    ): Result<String> {
+        val path = "accounts"
+        return try {
+            val uid = requireUserId()
+            val email = requireUserEmail()
+            val cleanName = name.trim()
+            val cleanLast4 = lastFourDigits.trim().take(10)
+            require(cleanName.isNotBlank()) { "অ্যাকাউন্টের নাম লিখুন।" }
+            require(category in setOf("CASH", "BKASH", "NAGAD", "ROCKET", "UPAY", "BANK", "RECHARGE")) {
+                "সঠিক অ্যাকাউন্ট ক্যাটাগরি নির্বাচন করুন।"
+            }
+
+            val existing = db.collection("accounts").get().await()
+            val maxSort = existing.documents.maxOfOrNull { it.getLong("sortOrder") ?: 0L } ?: 11L
+            val nextSort = maxSort + 1L
+            require(nextSort <= 50L) { "সর্বোচ্চ ৫০টি অ্যাকাউন্টের সীমা পূর্ণ হয়েছে।" }
+
+            val newId = "custom_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+            db.collection("accounts").document(newId).set(
+                mapOf(
+                    "name" to cleanName.take(60),
+                    "category" to category,
+                    "lastFourDigits" to cleanLast4,
+                    "balancePaisa" to 0L,
+                    "sortOrder" to nextSort,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            writeAuditLog(
+                action = "ACCOUNT_CREATED",
+                actorUid = uid,
+                actorEmail = email,
+                targetId = newId,
+                summary = "নতুন কাস্টম অ্যাকাউন্ট যোগ: $cleanName ($category)"
+            )
+            Result.success(newId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun buildTransactionMap(
         draft: TxDraft,
         idempotencyKey: String,
@@ -1904,6 +1956,7 @@ class BusinessRepository(
         "payAccountId" to draft.payAccountId,
         "payAmountPaisa" to draft.payAmountPaisa,
         "commissionIncomePaisa" to draft.commissionIncomePaisa,
+        "commissionAccountId" to draft.commissionAccountId,
         "commissionExpensePaisa" to draft.commissionExpensePaisa,
         "expenseAmountPaisa" to draft.expenseAmountPaisa,
         "interestIncomePaisa" to draft.interestIncomePaisa,
